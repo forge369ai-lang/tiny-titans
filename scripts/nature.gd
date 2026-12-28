@@ -40,6 +40,52 @@ func _canopy(x: float, z: float, mesh: Mesh, xf: Transform3D, gy: float) -> void
 	canopy_lo.append(base + h * f if f > 0.25 else -1.0e9)
 	canopy_trunk.append(maxf(bb.size.x, bb.size.z) * sx.x * 0.09)
 
+static var _foot := {}
+
+## Where a model actually touches the ground and how thick it is there: [centre offset (x, z), radius],
+## measured from its own vertices (a slice above the roots for trees, the lower half for rocks).
+static func footprint(mesh: Mesh, tall: bool) -> Array:
+	var key := "%s|%s" % [mesh.get_rid().get_id(), tall]
+	if _foot.has(key):
+		return _foot[key]
+	var bb := mesh.get_aabb()
+	var y0 := bb.position.y + bb.size.y * (0.08 if tall else 0.0)
+	var y1 := bb.position.y + bb.size.y * (0.3 if tall else 0.5)
+	var pts: Array = []
+	for si in mesh.get_surface_count():
+		var vs: PackedVector3Array = mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+		var step := maxi(1, vs.size() / 6000)
+		for i in range(0, vs.size(), step):
+			var v := vs[i]
+			if v.y >= y0 and v.y <= y1:
+				pts.append(Vector2(v.x, v.z))
+	var out: Array
+	if pts.size() < 4:
+		out = [Vector2(bb.get_center().x, bb.get_center().z), maxf(bb.size.x, bb.size.z) * 0.3]
+	else:
+		var c := Vector2.ZERO
+		for q in pts:
+			c += q
+		c /= pts.size()
+		var ds: Array = []
+		for q in pts:
+			ds.append(q.distance_to(c))
+		ds.sort()
+		# most of the outline, not the odd stray root or leaf
+		out = [c, ds[int(ds.size() * 0.8)]]
+	_foot[key] = out
+	return out
+
+## Add a blocker exactly where this model's trunk or body is.
+func _block(mesh: Mesh, t: Transform3D, tall: bool, k := 1.0) -> Vector3:
+	var f := footprint(mesh, tall)
+	var off: Vector2 = f[0]
+	var at := t * Vector3(off.x, 0, off.y)
+	var r: float = f[1] * t.basis.get_scale().x * k
+	var o := Vector3(at.x, at.z, r)
+	obstacles.append(o)
+	return o
+
 # trees in the middle of the world are giants: tall trunks you can walk (and the camera can fly) under
 const GIANT := 2.0
 const GIANT_Y := 1.3
@@ -117,8 +163,7 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 				if t.basis.get_scale().y * bb.size.y > 2.0:
 					_canopy(x, z, I.parts[0][0], t, terrain.height(x, z))
 				if d[4]:
-					var w := maxf(bb.size.x, bb.size.z) * sv.x
-					obstacles.append(Vector3(x, z, w * (0.16 if d[5] and d[0] != "pointy_rock" else 0.42)))
+					_block(I.parts[0][0], t, d[5] and d[0] != "pointy_rock", 0.95)
 			var vis: float = d[6] * k
 			var shadow: bool = d[3] * k > 1.5
 			for key in buckets:
@@ -200,8 +245,8 @@ func scatter_near(terrain: Terrain, rng: RandomNumberGenerator, dir: String, key
 			items[nm] = []
 		items[nm].append(t)
 		if block > 0.0:
-			obstacles.append(Vector3(p.x, p.y, block))
-			near_obs.append(Vector3(p.x, p.y, block))
+			var ob := _block(info[nm].parts[0][0], t, by == "h", 0.95)
+			near_obs.append(Vector3(p.x, p.y, maxf(block, ob.z)))
 		if cam and sc * bb.size.y > 2.0:
 			_canopy(p.x, p.y, info[nm].parts[0][0], t, gy)
 	var pick := func(arr: Array) -> String:
@@ -264,6 +309,18 @@ func scatter_near(terrain: Terrain, rng: RandomNumberGenerator, dir: String, key
 		_add(info[nm].parts, items[nm], 110.0 if big else 55.0, big)
 
 static var _mats := {}
+var _fade := Vector2(-1, -1)
+
+## Plants and rocks between the camera and you dissolve away (dithered) so they never block the view.
+func set_fade(near: float, far: float) -> void:
+	if absf(far - _fade.y) < far * 0.05:
+		return
+	_fade = Vector2(near, far)
+	for k in _mats:
+		var m: BaseMaterial3D = _mats[k]
+		m.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+		m.distance_fade_min_distance = near
+		m.distance_fade_max_distance = far
 
 func _load(path: String) -> Dictionary:
 	# baked version: one mesh, one material, with levels of detail (made by tools/bake_nature.gd)

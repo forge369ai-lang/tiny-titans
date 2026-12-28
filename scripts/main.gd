@@ -122,6 +122,8 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var chest_busy := false
+var auto_hit := false
 var trophy_sv: SubViewport
 var hp_panel: PanelContainer
 var mode_best := {}
@@ -901,6 +903,7 @@ func _update_camera(dt: float) -> void:
 	var back := Vector3(sin(cam_yaw), 0, cos(cam_yaw))
 	var target := focus - back * dist + Vector3(0, h, 0)
 	if state == "menu":
+		nature.set_fade(0.3, 0.8)
 		# the home screen: your creature on its podium, on the right of the screen, slowly turning
 		var f := player.footprint()
 		if not dragging:
@@ -946,6 +949,8 @@ func _update_camera(dt: float) -> void:
 	var gmin := terrain.height(target.x, target.z) + 1.0
 	target.y = maxf(target.y, gmin)
 	cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
+	var cdist := cam.global_position.distance_to(player.position)
+	nature.set_fade(cdist * 0.62, cdist * 0.82)
 	cam_look = cam_look.lerp(focus + Vector3(0, 0.8, 0), clampf(dt * 7.0, 0.0, 1.0))
 	cam.look_at(cam_look, Vector3.UP)
 	cam.far = 260.0 + s * 26.0
@@ -1570,6 +1575,11 @@ func _nearest(from: Vector3, r: float, skip: Array) -> Mob:
 	return best
 
 func _powers(dt: float) -> void:
+	auto_hit = true
+	_powers_inner(dt)
+	auto_hit = false
+
+func _powers_inner(dt: float) -> void:
 	var s := psize
 	var B := dmg_base()
 	var haste: float = 1.0 - 0.1 * bo.get("haste", 0)
@@ -1695,7 +1705,8 @@ func start_boss() -> void:
 	boss.set_footprint(boss_len)
 	boss.size = boss_len
 	boss.radius = boss_len * 0.32
-	boss.max_hp = dmg_base() * 48.0 * W.hp
+	# tougher than the web: about 2.2x the health, so a boss is a real fight even with a full set of powers
+	boss.max_hp = dmg_base() * 48.0 * W.hp * 2.2
 	boss.hp = boss.max_hp
 	var a := cam_yaw + PI * 0.5
 	boss.position = player.position + Vector3(sin(a), 0, cos(a)) * (boss_len * 1.2)
@@ -1704,7 +1715,7 @@ func start_boss() -> void:
 	boss.position.y = terrain.height(boss.position.x, boss.position.z)
 	boss.face_towards(player.position - boss.position, 1.0, 100.0)
 	boss.blob.visible = q_level >= 1
-	boss.speed = player_speed() * 0.8
+	boss.speed = player_speed() * 0.92
 	mobs.append(boss)
 	boss.cd = 1.5
 	boss.bark_t = 5.0
@@ -1774,14 +1785,14 @@ func _boss_tick(dt: float) -> void:
 		if dist > reach * 0.85:
 			v = d.normalized() * spd
 		if dist < reach and m.cd <= 0.0:
-			m.cd = 1.1 if ph == 3 else 1.5
+			m.cd = 0.85 if ph == 3 else (1.1 if ph == 2 else 1.35)
 			m.warn_t = 0.5
 			m.warn_r = reach * 1.15
 			m.warn_at = m.position
 			m.act("attack")
 			get_tree().create_timer(0.45).timeout.connect(_boss_bite.bind(m, reach))
 		if m.bark_t <= 0.0:
-			m.bark_t = 4.5 if ph == 3 else 6.0 if ph == 2 else 8.0
+			m.bark_t = 3.6 if ph == 3 else 5.0 if ph == 2 else 6.5
 			m.warn_t = 0.45
 			m.warn_r = L * 1.5
 			m.warn_at = m.position
@@ -1789,7 +1800,7 @@ func _boss_tick(dt: float) -> void:
 			say("%s Jump!" % W.shout, 0.8)
 			get_tree().create_timer(0.3).timeout.connect(_boss_bark.bind(m))
 		if ph >= 2 and m.charge_t <= 0.0 and dist > reach * 1.5:
-			m.charge_t = 7.0 if ph == 3 else 10.0
+			m.charge_t = 5.5 if ph == 3 else 8.0
 			m.wind = 0.7
 			m.charge_dir = d.normalized()
 			m.warn_t = 0.7
@@ -1943,9 +1954,14 @@ func _blades_tick(dt: float) -> void:
 func _boss_hit_player(frac: float) -> void:
 	if inv > 0.0:
 		return
-	hurt_player(frac)
+	# the boss hits harder the more hurt (and angry) it gets
+	var rage := 1.0 - clampf(boss.hp / maxf(1.0, boss.max_hp), 0.0, 1.0) if boss else 0.0
+	hurt_player(frac * (1.3 + 0.5 * rage))
 
 func _boss_hurt(dmg: float) -> void:
+	# automatic Titan powers only scratch a boss: biting and skills are how you win
+	if auto_hit:
+		dmg *= 0.4
 	if boss.dizzy > 0.0:
 		dmg *= 2.0
 	boss.hp -= dmg
@@ -2173,7 +2189,9 @@ func _shots_tick(dt: float) -> void:
 			var to: Vector3 = (t.position + Vector3(0, hy * 0.4, 0)) - sh[0].global_position
 			var step := (14.0 + 6.0 * sqrt(s)) * sqrt(s) * dt * 2.0
 			if to.length() < t.radius + 0.3 * s or to.length() < step:
+				auto_hit = sh.size() <= 4
 				hit_mob(t, sh[2])
+				auto_hit = false
 				if sh.size() > 4 and sh[4] == "web" and t != boss and is_instance_valid(t):
 					t.stun = maxf(t.stun, 1.8)
 				burst(sh[0].global_position, Color(0.6, 1, 0.35), 8, s * 0.5)
@@ -5318,142 +5336,519 @@ func _art_button(k: String, on: bool) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	return b
 
-# ---- Bag: chests to open, artifacts to level up with dust
+# ---- Artifacts: chests on the left, the chosen artifact in the middle, your collection on the right
+var art_sel := ""
+var art_chests_box: VBoxContainer
+var art_grid: GridContainer
+var art_detail: VBoxContainer
+var art_filter := "all"
+var art_filter_btns := {}
+
 func _build_bag() -> void:
-	var v := _panel("bag", 1180, 630)
-	panels.bag.offset_top += 32
-	panels.bag.offset_bottom += 32
-	var t := _label("Bag", 30, Color(1, 0.84, 0.28))
-	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(t)
-	lbl_dust = _label("", 20, Color(0.85, 0.75, 1.0))
-	lbl_dust.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(lbl_dust)
-	var sc1 := ScrollContainer.new()
-	sc1.custom_minimum_size = Vector2(1140, 64)
-	sc1.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	v.add_child(sc1)
-	bag_chests = HBoxContainer.new()
-	bag_chests.add_theme_constant_override("separation", 8)
-	sc1.add_child(bag_chests)
-	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(1140, 270)
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	v.add_child(sc)
-	bag_grid = GridContainer.new()
-	bag_grid.columns = 2
-	bag_grid.add_theme_constant_override("h_separation", 10)
-	bag_grid.add_theme_constant_override("v_separation", 8)
-	sc.add_child(bag_grid)
-	bag_info = _label("", 17, Color(1, 0.95, 0.75))
-	bag_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	bag_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bag_info.custom_minimum_size = Vector2(1100, 30)
-	v.add_child(bag_info)
-	var erow := HBoxContainer.new()
-	erow.alignment = BoxContainer.ALIGNMENT_CENTER
-	erow.add_theme_constant_override("separation", 12)
-	v.add_child(erow)
-	bag_egg = _label("", 15, Color(1, 0.88, 0.5))
-	bag_egg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bag_egg.custom_minimum_size = Vector2(860, 0)
-	erow.add_child(bag_egg)
-	bag_hatch = _button("Hatch the egg!", 18, Color(1, 0.84, 0.28))
-	bag_hatch.pressed.connect(func():
-		if Save.hatch():
-			Sfx.play("win", 0.0, 0.0)
-			bag_info.text = "Gryff hatched! A legendary griffin joins your team."
+	var root := Control.new()
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.visible = false
+	uroot.add_child(root)
+	panels["bag"] = root
+	_zoom_layer(root, LAB_ZOOM)
+	# dust, top centre under the tabs
+	var dp := PanelContainer.new()
+	dp.add_theme_stylebox_override("panel", UIS.box(Color(30 / 255.0, 18 / 255.0, 48 / 255.0, 0.9), Color(0.75, 0.55, 1.0, 0.7), 2, 40, 6))
+	dp.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	dp.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	dp.offset_top = 66
+	dp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(dp)
+	lbl_dust = UIS.label("", 18, Color(0.9, 0.8, 1.0))
+	dp.add_child(lbl_dust)
+	# left: chests
+	var lc := _lab_column(root, true, 250)
+	lc.get_parent().get_parent().offset_top = 104
+	lc.add_child(UIS.heading("🎁  Chests", Color("ffd447"), 16))
+	art_chests_box = UIS.vbox(8)
+	lc.add_child(art_chests_box)
+	# right: the collection grid with filters
+	var rc := _lab_column(root, false, 520)
+	rc.get_parent().get_parent().offset_top = 104
+	var fr := UIS.hbox(6)
+	rc.add_child(fr)
+	for f in [["all", "All"], ["owned", "Mine"], ["common", "Common"], ["rare", "Rare"], ["epic", "Epic"], ["legendary", "Legendary"]]:
+		var fb := UIS.button(f[1], "dark", 13)
+		fb.custom_minimum_size = Vector2(0, 34)
+		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		fb.pressed.connect(func():
+			art_filter = f[0]
 			_refresh_bag())
-	erow.add_child(bag_hatch)
-	var done := _button("Close", 20, Color(0.85, 0.85, 0.8))
-	done.pressed.connect(_show_home)
-	v.add_child(done)
+		fr.add_child(fb)
+		art_filter_btns[f[0]] = fb
+	art_grid = GridContainer.new()
+	art_grid.columns = 4
+	art_grid.add_theme_constant_override("h_separation", 8)
+	art_grid.add_theme_constant_override("v_separation", 8)
+	rc.add_child(art_grid)
+	# middle: the chosen artifact, big
+	var mid := PanelContainer.new()
+	mid.add_theme_stylebox_override("panel", UIS.box(Color(14 / 255.0, 29 / 255.0, 20 / 255.0, 0.94), Color("2b4a36"), 1, 22, 14))
+	mid.anchor_left = 0.0
+	mid.anchor_right = 1.0
+	mid.anchor_top = 0.0
+	mid.anchor_bottom = 1.0
+	mid.offset_left = 16 + 250 + 14
+	mid.offset_right = -(16 + 520 + 14)
+	mid.offset_top = 104
+	mid.offset_bottom = -14
+	root.add_child(mid)
+	var msc := ScrollContainer.new()
+	msc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	msc.scroll_deadzone = 12
+	mid.add_child(msc)
+	art_detail = UIS.vbox(5)
+	art_detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	msc.add_child(art_detail)
 
 func _open_bag() -> void:
-	bag_info.text = "Find chests in Open World, then open them here. Spare copies level your artifacts up."
+	if art_sel == "":
+		var L := Save.loadout(player.species)
+		art_sel = L.artifact if L.artifact != "" else ""
 	_refresh_bag()
 	_show("bag")
 
+func _art_tile(k: String) -> Button:
+	var A: Dictionary = Data.ARTIFACTS[k]
+	var col: Color = Data.RARITY[A.rarity].color
+	var lv := Save.art_level(k)
+	var on: bool = k == art_sel
+	var eq: bool = k == lab_art
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(118, 132)
+	b.mouse_filter = Control.MOUSE_FILTER_PASS
+	var bg := Color(0.06, 0.1, 0.08, 0.95).lerp(col, 0.12 if lv > 0 else 0.0)
+	var sb := UIS.box(bg, col if (on or lv > 0) else Color(1, 1, 1, 0.08), 3 if on else (2 if lv > 0 else 1), 16, 4)
+	if on:
+		sb.shadow_color = Color(col.r, col.g, col.b, 0.5)
+		sb.shadow_size = 10
+	for st in ["normal", "hover", "pressed"]:
+		b.add_theme_stylebox_override(st, sb)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var v := UIS.vbox(2)
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 6
+	v.offset_right = -6
+	v.offset_top = 6
+	v.offset_bottom = -6
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	var tr := TextureRect.new()
+	var ip := "res://assets/icons/art_%s.webp" % k
+	tr.texture = load(ip) if ResourceLoader.exists(ip) else null
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.custom_minimum_size = Vector2(0, 64)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if lv == 0:
+		tr.modulate = Color(0.15, 0.15, 0.18, 0.9)
+	v.add_child(tr)
+	var nl := UIS.label(A.name if lv > 0 else "???", 12, UIS.TEXT if lv > 0 else UIS.MUTED)
+	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nl.clip_text = true
+	nl.add_theme_constant_override("shadow_offset_y", 0)
+	v.add_child(nl)
+	if lv > 0:
+		var pips := ""
+		for i in Save.art_max(k):
+			pips += "●" if i < lv else "○"
+		var pl := UIS.label(pips, 12, col)
+		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pl.add_theme_constant_override("shadow_offset_y", 0)
+		v.add_child(pl)
+		var nx := Save.art_next(k)
+		if nx.size() > 0:
+			v.add_child(UIS.bar(float(nx[0]) / nx[1] * 100.0, col, 5.0))
+	else:
+		var ll := UIS.label("🔒", 14)
+		ll.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(ll)
+	if eq:
+		var badge := PanelContainer.new()
+		badge.add_theme_stylebox_override("panel", UIS.box(UIS.LIME, Color(0, 0, 0, 0), 0, 10, 3))
+		var bl := UIS.label("ON", 11, UIS.DARK_TEXT)
+		bl.add_theme_constant_override("shadow_offset_y", 0)
+		badge.add_child(bl)
+		badge.position = Vector2(6, 6)
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(badge)
+	b.pressed.connect(func():
+		art_sel = k
+		Sfx.play("click", -8.0, 0.0)
+		_refresh_bag())
+	return b
+
 func _refresh_bag() -> void:
-	lbl_dust.text = "Dust: %d" % Save.dust()
-	var fl: Array = []
-	for k in Data.FEATHERS:
-		fl.append(("[x] " if Save.feather_have(k) else "[ ] ") + Data.FEATHERS[k].name + (": " + Data.FEATHERS[k].goal if not Save.feather_have(k) else ""))
-	var e := Save.egg()
-	var head := "Golden Egg: Gryff hatched!" if Save.stat("hatched") > 0 else ("Golden Egg: ready to hatch!" if Save.can_hatch() else ("Golden Egg: play %d more games to hatch it" % (Data.EGG_GAMES - int(e.games)) if e.since else "Celestial Feathers: collect all 5 to find the Golden Egg"))
-	bag_egg.text = head + "\n" + "   ".join(fl)
-	bag_hatch.visible = Save.can_hatch()
-	for c in bag_chests.get_children():
+	lbl_dust.text = "✨  Dust  %d" % Save.dust()
+	# chests, grouped by rarity
+	for c in art_chests_box.get_children():
 		c.queue_free()
-	var ch: Array = Save.chests()
-	if ch.is_empty():
-		var n := _label("No chests yet.", 17, Color(0.8, 0.85, 0.8))
-		bag_chests.add_child(n)
-	for i in ch.size():
-		var r: String = ch[i]
-		var b := _button("Open %s chest" % Data.RARITY[r].name, 16, Data.RARITY[r].color)
-		b.pressed.connect(_open_chest.bind(i))
-		bag_chests.add_child(b)
-	for c in bag_grid.get_children():
+	var counts := {}
+	for r in Save.chests():
+		counts[r] = int(counts.get(r, 0)) + 1
+	if counts.is_empty():
+		var n := UIS.label("No chests yet. Find them in Open World and the Endless Runner.", 14, UIS.MUTED)
+		n.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		art_chests_box.add_child(n)
+	for r in ["legendary", "epic", "rare", "common"]:
+		if not counts.has(r):
+			continue
+		var col: Color = Data.RARITY[r].color
+		var card := Button.new()
+		card.focus_mode = Control.FOCUS_NONE
+		card.custom_minimum_size = Vector2(0, 92)
+		card.mouse_filter = Control.MOUSE_FILTER_PASS
+		var sb := UIS.box(Color(0.06, 0.1, 0.08, 0.95).lerp(col, 0.18), col, 2, 16, 8)
+		sb.shadow_color = Color(col.r, col.g, col.b, 0.35)
+		sb.shadow_size = 8
+		for st in ["normal", "hover", "pressed"]:
+			card.add_theme_stylebox_override(st, sb)
+		card.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		var h := UIS.hbox(8)
+		h.set_anchors_preset(Control.PRESET_FULL_RECT)
+		h.offset_left = 10
+		h.offset_right = -10
+		h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(h)
+		var ic := UIS.label("🎁", 40)
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(ic)
+		var cv := UIS.vbox(0)
+		cv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(cv)
+		cv.add_child(UIS.label("%s chest" % Data.RARITY[r].name, 17, col, true))
+		cv.add_child(UIS.label("× %d   ·   tap to open" % counts[r], 13, UIS.TEXT))
+		var rr: String = r
+		card.pressed.connect(func(): _open_chest(Save.chests().find(rr)))
+		art_chests_box.add_child(card)
+	# filters
+	for f in art_filter_btns:
+		var on: bool = f == art_filter
+		var fb: Button = art_filter_btns[f]
+		fb.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 12))
+		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
+			fb.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
+	# grid: yours first, then the rest
+	for c in art_grid.get_children():
+		art_grid.remove_child(c)
 		c.queue_free()
+	var mine: Array = []
+	var rest: Array = []
 	for k in Data.ART_ORDER:
 		var A: Dictionary = Data.ARTIFACTS[k]
-		var lv := Save.art_level(k)
-		var row := HBoxContainer.new()
-		row.custom_minimum_size = Vector2(560, 88)
-		row.add_theme_constant_override("separation", 8)
-		bag_grid.add_child(row)
-		var ib := _art_button(k, lv > 0)
-		if lv == 0:
-			ib.modulate = Color(0.45, 0.45, 0.45)
-		row.add_child(ib)
-		var info := _label("", 14)
-		info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if art_filter == "owned" and not Save.owns(k):
+			continue
+		if art_filter in Data.RARITY and A.rarity != art_filter:
+			continue
+		(mine if Save.owns(k) else rest).append(k)
+	for k in mine + rest:
+		art_grid.add_child(_art_tile(k))
+	if art_sel == "" and not mine.is_empty():
+		art_sel = mine[0]
+	_art_detail()
+
+func _art_detail() -> void:
+	for c in art_detail.get_children():
+		c.queue_free()
+	if art_sel == "":
+		var t := UIS.label("Pick an artifact", 22, Color("ffd447"), true)
+		t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		art_detail.add_child(t)
+		var e := UIS.label("Artifacts give your creature a special power. Open chests to find them, then equip one here.", 15, UIS.MUTED)
+		e.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		e.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		art_detail.add_child(e)
+		return
+	var k := art_sel
+	var A: Dictionary = Data.ARTIFACTS[k]
+	var col: Color = Data.RARITY[A.rarity].color
+	var lv := Save.art_level(k)
+	var own := lv > 0
+	# rarity ribbon
+	var rib := PanelContainer.new()
+	rib.add_theme_stylebox_override("panel", UIS.box(col, Color(0, 0, 0, 0), 0, 12, 4))
+	rib.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var rl := UIS.label(Data.RARITY[A.rarity].name.to_upper(), 13, UIS.DARK_TEXT)
+	rl.add_theme_constant_override("shadow_offset_y", 0)
+	rib.add_child(rl)
+	art_detail.add_child(rib)
+	# the big icon in a glow
+	var glow := PanelContainer.new()
+	var gsb := UIS.box(Color(col.r, col.g, col.b, 0.12), Color(col.r, col.g, col.b, 0.6), 2, 80, 10)
+	gsb.shadow_color = Color(col.r, col.g, col.b, 0.45 if own else 0.0)
+	gsb.shadow_size = 22
+	glow.add_theme_stylebox_override("panel", gsb)
+	glow.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	glow.custom_minimum_size = Vector2(112, 112)
+	var tr := TextureRect.new()
+	var ip := "res://assets/icons/art_%s.webp" % k
+	tr.texture = load(ip) if ResourceLoader.exists(ip) else null
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	if not own:
+		tr.modulate = Color(0.15, 0.15, 0.18)
+	glow.add_child(tr)
+	art_detail.add_child(glow)
+	var nm := UIS.label(A.name if own else "Unknown artifact", 24, Color.WHITE, true)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	art_detail.add_child(nm)
+	if own:
+		var pips := ""
+		for i in Save.art_max(k):
+			pips += "★" if i < lv else "☆"
+		var pl := UIS.label("%s   Level %d of %d" % [pips, lv, Save.art_max(k)], 16, col)
+		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		art_detail.add_child(pl)
+		var d := UIS.label(Data.art_desc(k, lv, Save.mantis_stage()), 16, UIS.TEXT)
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		art_detail.add_child(d)
 		var nx := Save.art_next(k)
-		var how: String = A.goal[2] if A.has("goal") else ("Found in legendary chests" if A.rarity == "legendary" else "Found in chests")
-		if lv > 0:
-			info.text = "%s  (%s, Level %d/%d%s)\n%s" % [A.name, Data.RARITY[A.rarity].name, lv, Save.art_max(k), "  %d/%d copies" % [nx[0], nx[1]] if nx.size() > 0 else "", Data.art_desc(k, lv, Save.mantis_stage())]
-		else:
-			info.text = "%s  (%s)\n%s" % [A.name, Data.RARITY[A.rarity].name, how]
-		row.add_child(info)
-		if lv > 0 and nx.size() > 0:
+		if nx.size() > 0:
+			var nd := UIS.label("Next level: " + Data.art_desc(k, lv + 1, Save.mantis_stage()), 13, UIS.MUTED)
+			nd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			nd.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			art_detail.add_child(nd)
+			var cl := UIS.label("Copies  %d / %d" % [nx[0], nx[1]], 13, UIS.TEXT)
+			cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			art_detail.add_child(cl)
+			art_detail.add_child(UIS.bar(float(nx[0]) / nx[1] * 100.0, col, 10.0))
+		var row := UIS.hbox(8)
+		art_detail.add_child(row)
+		var eq: bool = k == lab_art
+		var be := UIS.button("✓  Equipped on %s" % Save.display_name(player.species).split(" the ")[0] if eq else "Equip on %s" % Save.display_name(player.species).split(" the ")[0], "dark" if eq else "primary", 16)
+		be.custom_minimum_size = Vector2(0, 50)
+		be.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		be.pressed.connect(func():
+			lab_art = "" if eq else k
+			lab_tab = "bag"
+			_save_lab()
+			Sfx.play("ding", -4.0, 0.0)
+			_refresh_bag())
+		row.add_child(be)
+		if nx.size() > 0:
 			var cost := Save.copy_cost(k)
-			var bb := _button("+1 copy\n%d dust" % cost, 13, Color(0.85, 0.75, 1.0))
-			bb.disabled = Save.dust() < cost
-			bb.pressed.connect(_buy_copy.bind(k))
-			row.add_child(bb)
-		elif lv == 0 and not A.has("goal") and A.rarity != "mythic":
+			var bc := UIS.button("+1 copy\n✨ %d" % cost, Color(0.75, 0.6, 1.0), 13)
+			bc.custom_minimum_size = Vector2(110, 50)
+			bc.disabled = Save.dust() < cost
+			bc.pressed.connect(_buy_copy.bind(k))
+			row.add_child(bc)
+	else:
+		var how: String = A.goal[2] if A.has("goal") else ("Found in legendary chests" if A.rarity == "legendary" else "Found in chests")
+		var hl := UIS.label("🔎  " + how, 16, UIS.TEXT)
+		hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		art_detail.add_child(hl)
+		var gap := Control.new()
+		gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		art_detail.add_child(gap)
+		if not A.has("goal") and A.rarity != "mythic":
 			var cost: int = Data.RARITY[A.rarity].cost
-			var bb := _button("Buy\n%d dust" % cost, 13, Color(0.85, 0.75, 1.0))
+			var bb := UIS.button("Buy with dust   ✨ %d" % cost, Color(0.75, 0.6, 1.0), 16)
+			bb.custom_minimum_size = Vector2(0, 50)
 			bb.disabled = Save.dust() < cost
 			bb.pressed.connect(_buy_art.bind(k))
-			row.add_child(bb)
+			art_detail.add_child(bb)
 
+## Opening a chest is a moment: it shakes, bursts open, and what you found rises out of it.
 func _open_chest(i: int) -> void:
+	if i < 0 or i >= Save.chests().size() or chest_busy:
+		return
+	chest_busy = true
+	var rar: String = Save.chests()[i]
 	var r := Save.open_chest(i)
 	if r.is_empty():
+		chest_busy = false
 		return
 	var A: Dictionary = Data.ARTIFACTS[r.key]
+	var col: Color = Data.RARITY[A.rarity].color
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	uroot.add_child(root)
+	var bg := TextureRect.new()
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.65])
+	var cc: Color = Data.RARITY[rar].color
+	g.colors = PackedColorArray([Color(cc.r, cc.g, cc.b, 0.35), Color(0.02, 0.04, 0.03, 0.92)])
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.45)
+	gt.fill_to = Vector2(1.0, 0.45)
+	bg.texture = gt
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bg)
+	var svc := SubViewportContainer.new()
+	svc.stretch = true
+	svc.set_anchors_preset(Control.PRESET_CENTER)
+	svc.offset_left = -260
+	svc.offset_right = 260
+	svc.offset_top = -300
+	svc.offset_bottom = 120
+	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(svc)
+	var sv := SubViewport.new()
+	sv.transparent_bg = true
+	sv.own_world_3d = true
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	svc.add_child(sv)
+	var w := Node3D.new()
+	sv.add_child(w)
+	var c3 := Camera3D.new()
+	c3.fov = 30
+	c3.position = Vector3(0, 0.62, 1.9)
+	c3.look_at_from_position(Vector3(0, 0.62, 1.9), Vector3(0, 0.22, 0), Vector3.UP)
+	w.add_child(c3)
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-40, 25, 0)
+	key.light_energy = 1.5
+	w.add_child(key)
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-10, 200, 0)
+	fill.light_color = cc
+	fill.light_energy = 0.9
+	w.add_child(fill)
+	var we := WorldEnvironment.new()
+	var e3 := Environment.new()
+	e3.background_mode = Environment.BG_CLEAR_COLOR
+	e3.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e3.ambient_light_color = Color(1, 0.96, 0.9)
+	e3.ambient_light_energy = 0.7
+	we.environment = e3
+	w.add_child(we)
+	var ch := ModelUtil.instance("res://assets/props/chest_%s.glb" % rar)
+	var cb := ModelUtil.aabb_of(ch)
+	var chold := Node3D.new()
+	chold.scale = Vector3.ONE * (0.62 / maxf(0.01, cb.size.x))
+	ch.position = Vector3(-cb.get_center().x, -cb.position.y, -cb.get_center().z)
+	chold.add_child(ch)
+	w.add_child(chold)
+	var ap := ModelUtil.find_anim(ch)
+	var hint := UIS.label("Tap the chest!", 24, Color.WHITE, true)
+	hint.set_anchors_preset(Control.PRESET_CENTER)
+	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hint.offset_top = 140
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(hint)
+	var tapped := [false]
+	root.gui_input.connect(func(ev):
+		if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed:
+			tapped[0] = true)
+	# shake until tapped (or a few seconds pass)
+	var waited := 0.0
+	while not tapped[0] and waited < 4.0:
+		if ap and ap.has_animation("shake") and not ap.is_playing():
+			ap.play("shake")
+		Sfx.play("click", -14.0, 0.0) if fmod(waited, 0.8) < 0.02 else null
+		await get_tree().process_frame
+		waited += get_process_delta_time()
+	tapped[0] = false
+	hint.text = ""
+	Sfx.play("chest", 0.0, 0.0)
+	var ot := 0.6
+	if ap and ap.has_animation("open"):
+		ap.play("open")
+		ot = minf(1.0, ap.get_animation("open").length)
+	await get_tree().create_timer(ot * 0.7).timeout
+	# burst of light and the find rising up
+	var flash := ColorRect.new()
+	flash.color = Color(cc.r, cc.g, cc.b, 0.0)
+	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(flash)
+	var ftw := create_tween()
+	ftw.tween_property(flash, "color:a", 0.55, 0.12)
+	ftw.tween_property(flash, "color:a", 0.0, 0.5)
+	var card := PanelContainer.new()
+	var csb := UIS.box(Color(0.06, 0.1, 0.08, 0.96).lerp(col, 0.15), col, 3, 24, 16)
+	csb.shadow_color = Color(col.r, col.g, col.b, 0.55)
+	csb.shadow_size = 26
+	card.add_theme_stylebox_override("panel", csb)
+	card.set_anchors_preset(Control.PRESET_CENTER)
+	card.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	card.grow_vertical = Control.GROW_DIRECTION_BOTH
+	card.custom_minimum_size = Vector2(420, 0)
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(card)
+	var cv := UIS.vbox(6)
+	card.add_child(cv)
+	var top := UIS.label("NEW!" if not r.dup else ("LEVEL UP!" if r.up else ("+%d DUST" % r.dust if r.dust > 0 else "+1 COPY")), 30, Color("ffd447"), true)
+	top.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cv.add_child(top)
+	var it := TextureRect.new()
+	var ip := "res://assets/icons/art_%s.webp" % r.key
+	it.texture = load(ip) if ResourceLoader.exists(ip) else null
+	it.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	it.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	it.custom_minimum_size = Vector2(0, 150)
+	cv.add_child(it)
+	var nl := UIS.label(A.name, 26, Color.WHITE, true)
+	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cv.add_child(nl)
+	var rl := UIS.label(Data.RARITY[A.rarity].name, 18, col)
+	rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cv.add_child(rl)
+	var txt := ""
 	if not r.dup:
-		bag_info.text = "NEW: %s (%s)! %s" % [A.name, Data.RARITY[A.rarity].name, Data.art_desc(r.key, 1)]
+		txt = Data.art_desc(r.key, 1, Save.mantis_stage())
 	elif r.dust > 0:
-		bag_info.text = "%s again: it's already maxed, so you get %d dust." % [A.name, r.dust]
+		txt = "Already at top level, so it turned into dust."
 	elif r.up:
-		bag_info.text = "%s again: it reached Level %d!" % [A.name, r.level]
+		txt = "Reached Level %d!" % r.level
 	else:
-		bag_info.text = "%s again: +1 copy towards the next level." % A.name
+		var nx := Save.art_next(r.key)
+		txt = "%d / %d copies to the next level" % [nx[0], nx[1]] if nx.size() > 0 else ""
+	var dl := UIS.label(txt, 16, UIS.TEXT)
+	dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cv.add_child(dl)
+	var tc := UIS.label("Tap to carry on", 14, Color(1, 1, 1, 0.6))
+	tc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cv.add_child(tc)
+	card.scale = Vector2(0.4, 0.4)
+	card.pivot_offset = Vector2(210, 200)
+	card.modulate = Color(1, 1, 1, 0)
+	var ctw := create_tween()
+	ctw.tween_property(card, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	ctw.parallel().tween_property(card, "modulate", Color.WHITE, 0.25)
+	ctw.parallel().tween_property(svc, "modulate", Color(1, 1, 1, 0.25), 0.3)
+	Sfx.play("levelup" if not r.dup or r.up else "coin", 0.0, 0.0)
+	await get_tree().create_timer(0.6).timeout
+	var life := 0.0
+	while not tapped[0] and life < 8.0:
+		await get_tree().process_frame
+		life += get_process_delta_time()
+	var tw2 := create_tween()
+	tw2.tween_property(root, "modulate", Color(1, 1, 1, 0), 0.25)
+	await tw2.finished
+	root.queue_free()
+	art_sel = r.key
+	chest_busy = false
 	_refresh_bag()
 
 func _buy_copy(k: String) -> void:
 	var r := Save.buy_copy(k)
 	if r.size() > 0:
-		bag_info.text = "%s: %s" % [Data.ARTIFACTS[k].name, "Level %d!" % r.level if r.up else "+1 copy"]
+		Sfx.play("levelup" if r.up else "coin", -2.0, 0.0)
+		say("%s: %s" % [Data.ARTIFACTS[k].name, "Level %d!" % r.level if r.up else "+1 copy"], 1.6)
 	_refresh_bag()
 
 func _buy_art(k: String) -> void:
 	if Save.buy_artifact(k):
-		bag_info.text = "You got %s!" % Data.ARTIFACTS[k].name
+		Sfx.play("levelup", -2.0, 0.0)
+		say("You got %s!" % Data.ARTIFACTS[k].name, 1.6)
 	_refresh_bag()
 
 # ---- pause
@@ -6006,10 +6401,16 @@ func _autotest() -> void:
 	Save.set_active(sp0, "")
 	_make_player()
 	_place_on_podium()
-	_open_bag()
-	_open_chest(0)
+	_open_lab_tab("bag")
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("bag")
+	_open_chest(0)
+	await get_tree().create_timer(1.0).timeout
+	await shot.call("chest1")
+	await get_tree().create_timer(4.6).timeout
+	await shot.call("chest2")
+	await get_tree().create_timer(8.0).timeout
+	await shot.call("bag2")
 	start_game(1)
 	await get_tree().create_timer(3.0).timeout
 	await shot.call("play1")
