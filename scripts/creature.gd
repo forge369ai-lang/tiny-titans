@@ -153,6 +153,36 @@ func _apply_skin() -> void:
 					nm.emission_texture = tex
 				mi.set_surface_override_material(si, nm)
 
+static var _recolor: Shader
+
+## Paint parts a new colour: {"body": Color, "belly": Color, "eyes": Color}. Empty means the model's own paint.
+func apply_colors(cols: Dictionary) -> void:
+	if cols.is_empty():
+		return
+	if _recolor == null:
+		_recolor = load("res://scripts/recolor.gdshader")
+	var part := {"Body": "body", "Belly": "belly", "Iris": "eyes"}
+	var ms: Array = []
+	_meshes(model, ms)
+	for mi in ms:
+		for si in mi.mesh.get_surface_count():
+			var m: Material = mi.get_active_material(si)
+			if not (m is BaseMaterial3D) or m.albedo_texture == null:
+				continue
+			var nm := String(m.resource_name)
+			if not part.has(nm) or not cols.has(part[nm]):
+				continue
+			var sm := ShaderMaterial.new()
+			sm.shader = _recolor
+			sm.set_shader_parameter("albedo_tex", m.albedo_texture)
+			sm.set_shader_parameter("tint", Color(cols[part[nm]]))
+			sm.set_shader_parameter("roughness", m.roughness)
+			if m.normal_enabled and m.normal_texture:
+				sm.set_shader_parameter("normal_tex", m.normal_texture)
+				sm.set_shader_parameter("has_normal", true)
+				sm.set_shader_parameter("normal_scale", m.normal_scale)
+			mi.set_surface_override_material(si, sm)
+
 func _find_faces() -> void:
 	var ms: Array = []
 	_meshes(model, ms)

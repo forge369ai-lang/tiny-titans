@@ -6,6 +6,10 @@ const MAXLVL := 80
 const MAXSIZE := 39.9
 const TITAN_XP := 0.06
 const WORLD_R := 360.0
+# grass colour (hue, saturation, lightness) and how much grass each world has
+const GRASS_LOOK := {"forest": [0.2, 0.35, 0.42, 1.0], "safari": [0.1, 0.55, 0.5, 1.1], "amazon": [0.27, 0.6, 0.3, 1.3],
+	"desert": [0.1, 0.4, 0.55, 0.1], "ice": [0.6, 0.2, 0.85, 0.12], "throne": [0.27, 0.5, 0.32, 0.8]}
+const TITLES := ["Hatchling", "Young", "Grown", "Big", "Huge", "Giant", "Legend", "Titan", "Colossus", "Monster", "Kaiju", "Forest King"]
 const BODY := 1.9   # creature length per unit of size (same as the web game)
 
 var LEVELS: Array[float] = []
@@ -98,6 +102,31 @@ var new_tier_t := 0.0
 var building := {}            # species being built in the background
 var bat := {}
 var home_arrows: HBoxContainer
+var home_chips: HBoxContainer
+var home_stats: HBoxContainer
+var home_best: Label
+var home_boss: Button
+var lab_bar: HBoxContainer
+var lab_tab := ""
+var lab_tab_btns := {}
+var lab_sub := "colours"
+var lab_sub_btns := {}
+var lab_list_a: GridContainer
+var lab_list_b: GridContainer
+var lab_info_a: VBoxContainer
+var lab_design: VBoxContainer
+var lab_stats_card: PanelContainer
+var lab_stats_box: VBoxContainer
+var lab_collect: VBoxContainer
+var lab_detail: Label
+var world_sub: Label
+var radar: Control
+var cards_sub: Label
+var grass: Grass = null
+var grass_n := 0
+var life: Life = null
+var dragging := false
+var drag_moved := 0.0
 var bag_info: Label
 var bag_chests: HBoxContainer
 var bag_grid: GridContainer
@@ -115,6 +144,10 @@ var spike_a := 0.0
 var bolt_t := 0.5
 var shock_t := 1.0
 var venom_t := 0.0
+var fire_t := 0.0
+var fire_last := Vector3(1.0e9, 0, 0)
+var fire_patches: Array = []
+var _fire_mesh: PlaneMesh = null
 var shots: Array = []          # [node, target, dmg, life]
 
 # boss
@@ -186,15 +219,18 @@ var _burst_mats := {}
 var _thumbs := {}
 
 const CARDS := {
-	"spikes": {"pw": true, "icon": "SPIKES", "name": "Spike Orbit", "max": 5},
-	"bolt": {"pw": true, "icon": "ZAP", "name": "Chain Lightning", "max": 5},
-	"shock": {"pw": true, "icon": "BOOM", "name": "Shockwave", "max": 5},
-	"venom": {"pw": true, "icon": "VENOM", "name": "Venom Shots", "max": 5},
-	"speed": {"pw": false, "icon": "SPEED", "name": "Swift Feet", "max": 5},
-	"hp": {"pw": false, "icon": "HEART", "name": "Big Heart", "max": 5},
-	"magnet": {"pw": false, "icon": "MAGNET", "name": "Magnet", "max": 5},
-	"power": {"pw": false, "icon": "POWER", "name": "Power", "max": 5},
-	"jump": {"pw": false, "icon": "JUMP", "name": "Extra Jump", "max": 2},
+	"spikes": {"pw": true, "icon": "🌀", "name": "Spike Orbit", "max": 5},
+	"venom": {"pw": true, "icon": "🟢", "name": "Venom Shots", "max": 5},
+	"shock": {"pw": true, "icon": "💥", "name": "Shockwave", "max": 5},
+	"bolt": {"pw": true, "icon": "⚡", "name": "Chain Lightning", "max": 5},
+	"fire": {"pw": true, "icon": "🔥", "name": "Fire Trail", "max": 5},
+	"speed": {"pw": false, "icon": "👟", "name": "Swift Feet", "max": 5},
+	"hp": {"pw": false, "icon": "❤️", "name": "Big Heart", "max": 5},
+	"magnet": {"pw": false, "icon": "🧲", "name": "Magnet", "max": 5},
+	"power": {"pw": false, "icon": "💪", "name": "Power", "max": 5},
+	"haste": {"pw": false, "icon": "⏩", "name": "Haste", "max": 5},
+	"armor": {"pw": false, "icon": "🛡️", "name": "Armour", "max": 5},
+	"jump": {"pw": false, "icon": "🦘", "name": "Extra Jump", "max": 2},
 }
 
 func card_desc(k: String, l: int) -> String:
@@ -207,6 +243,9 @@ func card_desc(k: String, l: int) -> String:
 		"hp": return "+%d%% max health" % (15 * l)
 		"magnet": return "Pull in XP orbs from much further away"
 		"power": return "All attacks do +%d%% damage" % (12 * l)
+		"fire": return "Leave burning ground behind you for %.1fs" % (2.0 + 0.3 * l)
+		"haste": return "Powers recharge %d%% faster" % (10 * l)
+		"armor": return "Take %d%% less damage" % (7 * l)
 		"jump": return "Double jump! Press jump again in the air" if l == 1 else "Triple jump!"
 	return ""
 
@@ -340,6 +379,23 @@ func _build_world() -> void:
 	else:
 		nature.scatter(terrain, r2, "res://assets/nature/%s/" % pack_key, Data.PACKS[pack_key], 1.0, Data.EDGES[pack_key])
 
+	# swaying grass around the player, like the web version
+	if mode != "runner":
+		var G: Array = GRASS_LOOK.get(W.key, GRASS_LOOK.forest)
+		grass = Grass.new()
+		var gopts := {"bound": WORLD_R - 4.0}
+		if mode == "hunt":
+			gopts = {"bound": 29.0}
+		elif mode == "battle":
+			gopts = {"bound": 12.0}
+		grass_n = roundi(5000 * float(G[3]))
+		grass.setup(terrain, grass_n, [G[0], G[1], G[2]], 16.0, gopts)
+		add_child(grass)
+		life = Life.new()
+		add_child(life)
+		var cold: bool = W.key == "ice"
+		life.setup(terrain, 2 if cold else 6, [Color("ffd23a"), Color("ff8ac8"), Color("8ad0ff"), Color("ffffff"), Color("ff9a3a")])
+
 	# the stone podium your creature stands on at home
 	podium = Node3D.new()
 	var stone := StandardMaterial3D.new()
@@ -434,6 +490,7 @@ func _make_player() -> void:
 	player = Creature.new()
 	add_child(player)
 	player.build(Save.active_species(), Save.active_skin())
+	player.apply_colors(Save.loadout(player.species).colors)
 	player.position = at
 	player.heading = yaw
 	player.rotation.y = yaw
@@ -456,6 +513,10 @@ func start_game(from_level := 1) -> void:
 		spikes_node.queue_free()
 		spikes_node = null
 	pw = {}
+	for f in fire_patches:
+		f[0].queue_free()
+	fire_patches = []
+	fire_last = Vector3(1.0e9, 0, 0)
 	bo = {}
 	pending_cards = 0
 	titan_said = false
@@ -559,6 +620,7 @@ func def_mul() -> float:
 		"mantis_crown": m *= 1.0 - (0.25 + (art_lv - 1) * 0.05)
 	if fx.has("armour"):
 		m *= 0.45
+	m *= 1.0 - 0.07 * bo.get("armor", 0)
 	if fx.has("shellspin"):
 		m *= 0.5
 	return maxf(0.2, m)
@@ -597,6 +659,16 @@ func grow(gain: float) -> void:
 # =====================================================================
 func _process(dt: float) -> void:
 	dt = minf(dt, 0.05)
+	if grass and player:
+		var gs := psize if state != "menu" else player.footprint() / 1.9
+		var gr := minf(70.0, 15.0 + gs * 3.0)
+		if mode == "hunt":
+			gr = 26.0
+		elif mode == "battle":
+			gr = 17.0
+		grass.follow(player.position, gr, minf(3.2 if mode == "world" else 1.3, 0.85 + gs * 0.14))
+		if life:
+			life.follow(player.position, gs, time_played if state != "menu" else Time.get_ticks_msec() * 0.001)
 	var fps := Engine.get_frames_per_second()
 	lbl_fps.text = "%d FPS" % fps
 	if show_stats:
@@ -783,9 +855,11 @@ func _update_camera(dt: float) -> void:
 	if state == "menu":
 		# the home screen: your creature on its podium, on the right of the screen, slowly turning
 		var f := player.footprint()
-		player.rotation.y += dt * 0.35
-		focus = player.position + Vector3(-f * 0.85, f * 0.25, 0)
-		target = player.position + Vector3(-f * 0.85, f * 0.75, f * 2.7)
+		if not dragging:
+			player.rotation.y += dt * 0.35
+		var side := -f * 0.85 if lab_tab == "" else -f * 0.05
+		focus = player.position + Vector3(side, f * 0.25, 0)
+		target = player.position + Vector3(side, f * 0.75, f * (2.7 if lab_tab == "" else 2.3))
 		cam.global_position = target
 		cam.look_at(focus, Vector3.UP)
 		cam.far = 300.0
@@ -1288,25 +1362,53 @@ func open_cards() -> void:
 		return
 	state = "cards"
 	lbl_say.visible = false
-	cards_title.text = "LEVEL %d!  Pick a power%s" % [lvl + 1, "" if pending_cards <= 1 else "  (%d to pick)" % pending_cards]
+	cards_title.text = "⚡ LEVEL %d!" % (lvl + 1)
+	cards_sub.text = "Pick a power%s" % ("" if pending_cards <= 1 else " (%d to pick)" % pending_cards)
 	for c in cards_row.get_children():
 		c.queue_free()
 	for i in card_opts.size():
 		var k: String = card_opts[i][0]
 		var l: int = card_opts[i][1]
 		var C: Dictionary = CARDS[k]
+		var col := UIS.ORANGE if C.pw else Color("4ab8ff")
+		var bg := Color(0.2, 0.15, 0.06, 0.95) if C.pw else Color(0.05, 0.2, 0.24, 0.95)
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(250, 150)
-		b.text = "%s  %s\n%s" % [C.name, "NEW" if l == 1 else "Lv %d" % l, card_desc(k, l)]
-		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		b.add_theme_font_size_override("font_size", 18)
-		for cn in ["font_color", "font_hover_color", "font_pressed_color"]:
-			b.add_theme_color_override(cn, Color.WHITE)
-		var col := Color(1.0, 0.62, 0.25) if C.pw else Color(0.3, 0.72, 1.0)
-		b.add_theme_stylebox_override("normal", _box(Color(0.08, 0.16, 0.11, 0.97), col, 4, 20))
-		b.add_theme_stylebox_override("hover", _box(Color(0.14, 0.24, 0.16, 0.97), col, 5, 20))
-		b.add_theme_stylebox_override("pressed", _box(Color(0.2, 0.3, 0.2, 0.97), col, 5, 20))
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(272, 204)
+		b.add_theme_stylebox_override("normal", UIS.glow(bg, col, 3, 20))
+		b.add_theme_stylebox_override("hover", UIS.glow(bg.lightened(0.08), col, 4, 20))
+		b.add_theme_stylebox_override("pressed", UIS.glow(bg.lightened(0.15), col, 4, 20))
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		b.pressed.connect(pick_card.bind(i))
+		var kn := UIS.label(str(i + 1), 12, UIS.MUTED)
+		kn.position = Vector2(12, 8)
+		kn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(kn)
+		var v := UIS.vbox(4)
+		v.set_anchors_preset(Control.PRESET_FULL_RECT)
+		v.offset_left = 12
+		v.offset_right = -12
+		v.offset_top = 12
+		v.offset_bottom = -12
+		v.alignment = BoxContainer.ALIGNMENT_CENTER
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(v)
+		for it in [[C.icon, 42], [C.name, 21]]:
+			var lb := UIS.label(it[0], it[1])
+			lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			v.add_child(lb)
+		var chip := UIS.chip("NEW" if l == 1 else "LEVEL %d" % l, col)
+		chip.add_theme_stylebox_override("panel", UIS.box(col, col, 0, 10, 2))
+		(chip.get_child(0) as Label).add_theme_color_override("font_color", UIS.DARK_TEXT)
+		chip.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		v.add_child(chip)
+		var d := UIS.label(card_desc(k, l), 14)
+		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(d)
+		var cat := UIS.heading("Auto-power" if C.pw else "Boost", col, 12)
+		cat.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(cat)
 		cards_row.add_child(b)
 	_show("cards")
 
@@ -1332,6 +1434,61 @@ func render_pw() -> void:
 		parts.append("%s %d" % [CARDS[k].icon, bo[k]])
 	pw_bar.text = "  ".join(parts)
 
+## Fire Trail: burning patches behind you that hurt anything standing in them.
+func _fire_trail(dt: float, s: float, B: float) -> void:
+	if pw.has("fire"):
+		fire_t -= dt
+		var moved := fire_last.x > 1.0e8 or Vector2(player.position.x - fire_last.x, player.position.z - fire_last.z).length() > s * BODY * 0.3 * 0.9
+		if fire_t <= 0.0 and moved and fire_patches.size() < 40:
+			fire_t = 0.15
+			fire_last = player.position
+			if _fire_mesh == null:
+				var pm := PlaneMesh.new()
+				pm.size = Vector2(2, 2)
+				var fm := StandardMaterial3D.new()
+				fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+				fm.albedo_color = Color(1.0, 0.25, 0.0, 0.45)
+				var gt := GradientTexture2D.new()
+				var gr := Gradient.new()
+				gr.set_color(0, Color(1, 0.8, 0.3, 1))
+				gr.set_color(1, Color(1, 0.2, 0, 0))
+				gt.gradient = gr
+				gt.fill = GradientTexture2D.FILL_RADIAL
+				gt.fill_from = Vector2(0.5, 0.5)
+				gt.fill_to = Vector2(1.0, 0.5)
+				fm.albedo_texture = gt
+				fm.no_depth_test = false
+				pm.material = fm
+				_fire_mesh = pm
+			var o := MeshInstance3D.new()
+			o.mesh = _fire_mesh
+			o.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var r := s * BODY * 0.3 * 1.2 + 0.3 * s
+			o.scale = Vector3(r, 1, r)
+			add_child(o)
+			o.global_position = Vector3(player.position.x, terrain.height(player.position.x, player.position.z) + 0.05 * s, player.position.z)
+			var life: float = 2.0 + 0.3 * pw.fire
+			fire_patches.append([o, life, 0.0, life])
+	var keep: Array = []
+	for f in fire_patches:
+		f[1] -= dt
+		var o: MeshInstance3D = f[0]
+		if f[1] <= 0.0:
+			o.queue_free()
+			continue
+		o.transparency = 1.0 - clampf(f[1] / 0.5, 0.0, 1.0) * (0.85 + 0.15 * sin(time_played * 20.0 + f[3]))
+		f[2] -= dt
+		if f[2] <= 0.0:
+			f[2] = 0.4
+			var R: float = o.scale.x
+			for m in mobs.duplicate():
+				if m.alive and Vector2(m.position.x - o.position.x, m.position.z - o.position.z).length() < R + m.radius * 0.6:
+					hit_mob(m, B * (0.14 + 0.05 * pw.get("fire", 1)))
+		keep.append(f)
+	fire_patches = keep
+
 func _nearest(from: Vector3, r: float, skip: Array) -> Mob:
 	var best: Mob = null
 	var bd := r
@@ -1347,6 +1504,8 @@ func _nearest(from: Vector3, r: float, skip: Array) -> Mob:
 func _powers(dt: float) -> void:
 	var s := psize
 	var B := dmg_base()
+	var haste: float = 1.0 - 0.1 * bo.get("haste", 0)
+	_fire_trail(dt, s, B)
 	var center := player.position + Vector3(0, s * 0.5, 0)
 	# spike orbit
 	if pw.has("spikes"):
@@ -1392,7 +1551,7 @@ func _powers(dt: float) -> void:
 	if pw.has("bolt"):
 		bolt_t -= dt
 		if bolt_t <= 0.0:
-			bolt_t = 3.1 - 0.2 * pw.bolt
+			bolt_t = (3.1 - 0.2 * pw.bolt) * haste
 			var hit_list: Array = []
 			var from := center
 			var pts: Array = [from]
@@ -1418,7 +1577,7 @@ func _powers(dt: float) -> void:
 	if pw.has("shock"):
 		shock_t -= dt
 		if shock_t <= 0.0:
-			shock_t = 4.4 - 0.4 * pw.shock
+			shock_t = (4.4 - 0.4 * pw.shock) * haste
 			var R: float = s * BODY * 0.3 * (3.0 + 0.6 * pw.shock) + 0.8 * s
 			ring(player.position, Color(1, 0.9, 0.55), R)
 			for m in mobs.duplicate():
@@ -1432,7 +1591,7 @@ func _powers(dt: float) -> void:
 	if pw.has("venom"):
 		venom_t -= dt
 		if venom_t <= 0.0:
-			venom_t = 2.1 - 0.2 * pw.venom
+			venom_t = (2.1 - 0.2 * pw.venom) * haste
 			var used: Array = []
 			for i in 1 + pw.venom / 2:
 				var t := _nearest(player.position, 16.0 * s, used)
@@ -2259,6 +2418,21 @@ func _make_chest(rarity: String, size: float) -> Node3D:
 	add_child(g)
 	return g
 
+## A HUD button in the web style: dark glass with a coloured ring.
+func _hud_btn(t: String, ring: Color, radius: int, fs: int) -> Button:
+	var b := Button.new()
+	b.text = t
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", fs)
+	for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(st, UIS.TEXT)
+	var bg := Color(0.04, 0.1, 0.06, 0.62)
+	b.add_theme_stylebox_override("normal", UIS.box(bg, ring, 3, radius, 4))
+	b.add_theme_stylebox_override("hover", UIS.box(bg, ring, 3, radius, 4))
+	b.add_theme_stylebox_override("pressed", UIS.box(Color(ring.r, ring.g, ring.b, 0.45), ring, 3, radius, 4))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return b
+
 func _skill_hud() -> void:
 	for i in skill_btns.size():
 		if i >= skills.size():
@@ -2266,8 +2440,11 @@ func _skill_hud() -> void:
 		var b: Button = skill_btns[i]
 		var S: Dictionary = Data.SKILLS[skills[i]]
 		var cd: float = skill_cd[i]
-		b.text = S.short if cd <= 0.0 else "%s\n%d" % [S.short, ceili(cd)]
-		b.modulate = Color.WHITE if cd <= 0.0 else Color(0.6, 0.6, 0.6)
+		var il: Label = b.get_meta("icon")
+		var nl: Label = b.get_meta("name")
+		il.text = S.icon if cd <= 0.0 else str(ceili(cd))
+		nl.text = S.name
+		b.modulate = Color.WHITE if cd <= 0.0 else Color(0.65, 0.65, 0.65)
 
 
 # =====================================================================
@@ -3239,39 +3416,18 @@ func say(t: String, secs: float) -> void:
 # =====================================================================
 # UI helpers
 func _box(bg: Color, border: Color = Color(0, 0, 0, 0), bw := 0, radius := 14) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(bw)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
-	return sb
+	return UIS.box(bg, border, bw, radius)
 
 func _label(t: String, size := 20, col := Color.WHITE) -> Label:
-	var l := Label.new()
-	l.text = t
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", col)
-	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
-	l.add_theme_constant_override("outline_size", 6)
-	return l
+	return UIS.label(t, size, UIS.TEXT if col == Color.WHITE else col)
 
 func _button(t: String, size := 26, col := Color(0.56, 0.88, 0.29)) -> Button:
-	var b := Button.new()
-	b.text = t
-	b.add_theme_font_size_override("font_size", size)
-	b.add_theme_color_override("font_color", Color(0.07, 0.15, 0.05))
-	b.add_theme_color_override("font_hover_color", Color(0.07, 0.15, 0.05))
-	b.add_theme_color_override("font_pressed_color", Color(0.07, 0.15, 0.05))
-	b.add_theme_color_override("font_disabled_color", Color(0.07, 0.15, 0.05, 0.55))
-	b.add_theme_stylebox_override("normal", _box(col, Color(1, 1, 1, 0.3), 2, 18))
-	b.add_theme_stylebox_override("hover", _box(col.lightened(0.15), Color(1, 1, 1, 0.5), 2, 18))
-	b.add_theme_stylebox_override("pressed", _box(col.darkened(0.15), Color(1, 1, 1, 0.5), 2, 18))
-	b.add_theme_stylebox_override("disabled", _box(col.darkened(0.45), Color(1, 1, 1, 0.15), 2, 18))
-	b.focus_mode = Control.FOCUS_NONE
+	var kind = col
+	if col.s < 0.12 and col.v > 0.6:
+		kind = "dark"
+	elif col == Color(0.56, 0.88, 0.29):
+		kind = "primary"
+	var b := UIS.button(t, kind, int(size * 0.85))
 	b.pressed.connect(func(): Sfx.play("click", -6.0, 0.0))
 	return b
 
@@ -3282,7 +3438,7 @@ func _panel(nm: String, w: float, h: float) -> VBoxContainer:
 	pc.offset_right = w / 2
 	pc.offset_top = -h / 2
 	pc.offset_bottom = h / 2
-	pc.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.92), Color(1, 0.81, 0.25, 0.6), 3, 26))
+	pc.add_theme_stylebox_override("panel", UIS.box(UIS.PANEL_SOLID, UIS.EDGE, 1, 22, 18))
 	pc.visible = false
 	uroot.add_child(pc)
 	panels[nm] = pc
@@ -3295,8 +3451,10 @@ func _panel(nm: String, w: float, h: float) -> VBoxContainer:
 func _show(nm: String) -> void:
 	for k in panels:
 		panels[k].visible = k == nm
-	if home_arrows:
-		home_arrows.visible = nm == "home"
+	if lab_bar:
+		lab_bar.visible = nm in ["creatures", "bag", "collect", "edit"]
+		if not lab_bar.visible:
+			lab_tab = ""
 	if nm != "":
 		hud.visible = false
 
@@ -3314,6 +3472,7 @@ func _build_ui() -> void:
 	uroot = Control.new()
 	uroot.set_anchors_preset(Control.PRESET_FULL_RECT)
 	uroot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uroot.theme = UIS.theme()
 	ui.add_child(uroot)
 
 	# ---- HUD ----
@@ -3322,72 +3481,95 @@ func _build_ui() -> void:
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.visible = false
 	uroot.add_child(hud)
-	var top := HBoxContainer.new()
-	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top.offset_left = 16
-	top.offset_right = -16
-	top.offset_top = 12
-	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hud.add_child(top)
-	var hpbox := VBoxContainer.new()
-	hpbox.custom_minimum_size = Vector2(260, 0)
-	top.add_child(hpbox)
-	lbl_name = _label(Data.SPECIES[player.species].name, 16)
+	# left: name and health in a dark pill
+	var lp := UIS.panel(Color(0.04, 0.1, 0.06, 0.72), 14, 8)
+	lp.position = Vector2(14, 10)
+	lp.custom_minimum_size = Vector2(250, 0)
+	lp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(lp)
+	var hpbox := UIS.vbox(4)
+	lp.add_child(hpbox)
+	lbl_name = UIS.label(Data.SPECIES[player.species].name, 14)
 	hpbox.add_child(lbl_name)
 	bar_hp = ProgressBar.new()
-	bar_hp.custom_minimum_size = Vector2(260, 18)
+	bar_hp.custom_minimum_size = Vector2(230, 12)
 	bar_hp.show_percentage = false
-	bar_hp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 9))
-	bar_hp.add_theme_stylebox_override("fill", _box(Color(0.5, 0.9, 0.3), Color(0, 0, 0, 0), 0, 9))
+	bar_hp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 6))
+	bar_hp.add_theme_stylebox_override("fill", _box(UIS.LIME, Color(0, 0, 0, 0), 0, 6))
 	hpbox.add_child(bar_hp)
-	lbl_lives = _label("", 18, Color(1, 0.45, 0.45))
-	hpbox.add_child(lbl_lives)
-	var sp := Control.new()
-	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_child(sp)
-	var mid := VBoxContainer.new()
+	# centre: world icon, level, title and size, XP and hearts
+	var mp := UIS.panel(Color(0.04, 0.1, 0.06, 0.72), 16, 8)
+	mp.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	mp.offset_left = -150
+	mp.offset_right = 150
+	mp.offset_top = 10
+	mp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mp.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud.add_child(mp)
+	var mid := UIS.vbox(3)
 	mid.alignment = BoxContainer.ALIGNMENT_CENTER
-	top.add_child(mid)
-	lbl_level = _label("Level 1", 30, Color(1, 0.84, 0.28))
+	mp.add_child(mid)
+	lbl_level = UIS.label("Level 1", 26, UIS.LIME, true)
 	lbl_level.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(lbl_level)
-	bar_xp = ProgressBar.new()
-	bar_xp.custom_minimum_size = Vector2(260, 12)
-	bar_xp.show_percentage = false
-	bar_xp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 6))
-	bar_xp.add_theme_stylebox_override("fill", _box(Color(0.35, 1.0, 0.82), Color(0, 0, 0, 0), 0, 6))
-	mid.add_child(bar_xp)
-	lbl_sub = _label("", 15, Color(0.85, 0.95, 0.85))
+	lbl_sub = UIS.heading("", UIS.MUTED, 12)
 	lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(lbl_sub)
-	pw_bar = _label("", 18)
+	var xr := UIS.hbox(8)
+	xr.alignment = BoxContainer.ALIGNMENT_CENTER
+	mid.add_child(xr)
+	bar_xp = ProgressBar.new()
+	bar_xp.custom_minimum_size = Vector2(170, 10)
+	bar_xp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar_xp.show_percentage = false
+	bar_xp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 5))
+	bar_xp.add_theme_stylebox_override("fill", _box(UIS.GOLD, Color(0, 0, 0, 0), 0, 5))
+	xr.add_child(bar_xp)
+	lbl_lives = UIS.label("", 15, Color(1, 0.4, 0.45))
+	xr.add_child(lbl_lives)
+	pw_bar = UIS.label("", 14, UIS.GOLD)
 	pw_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mid.add_child(pw_bar)
-	var sp2 := Control.new()
-	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_child(sp2)
-	var rbox := VBoxContainer.new()
-	rbox.custom_minimum_size = Vector2(260, 0)
-	rbox.alignment = BoxContainer.ALIGNMENT_BEGIN
-	top.add_child(rbox)
-	lbl_fps = _label("", 16, Color(0.8, 1, 0.8))
-	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	rbox.add_child(lbl_fps)
-	var menu_btn := _button("Menu", 18, Color(0.85, 0.85, 0.8))
-	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	pw_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	pw_bar.offset_left = -360
+	pw_bar.offset_right = 360
+	pw_bar.offset_top = 112
+	pw_bar.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hud.add_child(pw_bar)
+	# right: pause, radar and FPS
+	var menu_btn := UIS.button("⏸", "dark", 22)
+	menu_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	menu_btn.offset_left = -66
+	menu_btn.offset_right = -14
+	menu_btn.offset_top = 10
+	menu_btn.offset_bottom = 62
 	menu_btn.pressed.connect(func():
 		if state == "play":
 			state = "paused"
 			_show("pause"))
-	rbox.add_child(menu_btn)
+	hud.add_child(menu_btn)
+	radar = preload("res://scripts/radar.gd").new()
+	radar.g = self
+	radar.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	radar.offset_left = -136
+	radar.offset_right = -14
+	radar.offset_top = 70
+	radar.offset_bottom = 192
+	radar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(radar)
+	radar.visible = mode == "world"
+	lbl_fps = UIS.label("", 13, Color(0.8, 1, 0.8))
+	lbl_fps.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_fps.offset_left = -200
+	lbl_fps.offset_right = -76
+	lbl_fps.offset_top = 22
+	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud.add_child(lbl_fps)
 
 	lbl_goals = _label("", 20, Color(1, 1, 1))
 	lbl_goals.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	lbl_goals.offset_left = -300
 	lbl_goals.offset_right = -20
-	lbl_goals.offset_top = 110
+	lbl_goals.offset_top = 80
 	lbl_goals.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	lbl_goals.visible = false
 	hud.add_child(lbl_goals)
@@ -3414,7 +3596,7 @@ func _build_ui() -> void:
 	# boss bar
 	boss_panel = VBoxContainer.new()
 	boss_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	boss_panel.offset_top = 132
+	boss_panel.offset_top = 160
 	boss_panel.offset_left = -300
 	boss_panel.offset_right = 300
 	boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -3444,7 +3626,7 @@ func _build_ui() -> void:
 	joy_knob.visible = false
 	joy_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(joy_knob)
-	var jb := _button("JUMP", 22, Color(0.45, 0.75, 1.0))
+	var jb := _hud_btn("⤴️\nJUMP", UIS.LIME, 60, 18)
 	jb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	jb.offset_left = -150
 	jb.offset_top = -150
@@ -3453,18 +3635,18 @@ func _build_ui() -> void:
 	jb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_jump = jb
 	hud.add_child(jb)
-	var bb := _button("BITE", 22, Color(1.0, 0.6, 0.3))
+	var bb := _hud_btn("🦷\nBITE", UIS.ORANGE, 52, 18)
 	bb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	bb.offset_left = -290
-	bb.offset_top = -120
-	bb.offset_right = -170
-	bb.offset_bottom = -20
+	bb.offset_left = -278
+	bb.offset_top = -126
+	bb.offset_right = -174
+	bb.offset_bottom = -22
 	bb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_bite = bb
 	hud.add_child(bb)
 	# runner: left and right lane buttons
 	for i in 2:
-		var lb := _button("<" if i == 0 else ">", 34, Color(0.95, 0.95, 0.9))
+		var lb := _hud_btn("◀" if i == 0 else "▶", Color(1, 1, 1, 0.7), 24, 40)
 		lb.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 		lb.offset_left = 30 + i * 150
 		lb.offset_right = 150 + i * 150
@@ -3476,12 +3658,31 @@ func _build_ui() -> void:
 		lane_btns.append(lb)
 	# three skill buttons above BITE and JUMP
 	for i in 3:
-		var sb := _button("", 15, [Color(0.75, 0.55, 1.0), Color(0.4, 0.9, 0.75), Color(1.0, 0.82, 0.35)][i])
+		var sb := _hud_btn("", UIS.GOLD, 18, 13)
 		sb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-		sb.offset_left = -390 + i * 125
-		sb.offset_right = -280 + i * 125
-		sb.offset_top = -250
+		sb.offset_left = -372 + i * 116
+		sb.offset_right = -276 + i * 116
+		sb.offset_top = -258
 		sb.offset_bottom = -170
+		var kn := UIS.label(str(i + 1), 11, UIS.MUTED)
+		kn.position = Vector2(8, 4)
+		kn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sb.add_child(kn)
+		var sv := UIS.vbox(0)
+		sv.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sv.alignment = BoxContainer.ALIGNMENT_CENTER
+		sv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sb.add_child(sv)
+		var il := UIS.label("", 28)
+		il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		il.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sv.add_child(il)
+		var nl := UIS.label("", 12)
+		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		nl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sv.add_child(nl)
+		sb.set_meta("icon", il)
+		sb.set_meta("name", nl)
 		sb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hud.add_child(sb)
 		skill_btns.append(sb)
@@ -3489,41 +3690,33 @@ func _build_ui() -> void:
 	_build_home()
 	_build_starter()
 	_build_worlds()
-	_build_creatures()
 	_build_lab()
 	_build_bag()
 	_build_pause()
-	# arrows under the podium to flick through your creatures
-	home_arrows = HBoxContainer.new()
-	home_arrows.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	home_arrows.offset_left = -560
-	home_arrows.offset_right = -120
-	home_arrows.offset_top = -110
-	home_arrows.offset_bottom = -30
-	home_arrows.alignment = BoxContainer.ALIGNMENT_CENTER
-	home_arrows.add_theme_constant_override("separation", 200)
-	home_arrows.visible = false
-	uroot.add_child(home_arrows)
-	var pa := _button("  <  ", 30, Color(0.95, 0.95, 0.9))
-	pa.pressed.connect(_cycle_creature.bind(-1))
-	home_arrows.add_child(pa)
-	var na := _button("  >  ", 30, Color(0.95, 0.95, 0.9))
-	na.pressed.connect(_cycle_creature.bind(1))
-	home_arrows.add_child(na)
+
 	_build_end()
 
 	# ---- cards ----
+	var cwrap := ColorRect.new()
+	cwrap.color = Color(0.02, 0.05, 0.03, 0.55)
+	cwrap.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cwrap.visible = false
+	uroot.add_child(cwrap)
+	panels["cards"] = cwrap
 	var cp := VBoxContainer.new()
 	cp.set_anchors_preset(Control.PRESET_FULL_RECT)
-	cp.offset_bottom = -26
-	cp.alignment = BoxContainer.ALIGNMENT_END
-	cp.add_theme_constant_override("separation", 10)
-	cp.visible = false
-	uroot.add_child(cp)
-	panels["cards"] = cp
-	cards_title = _label("", 28, Color(1, 0.84, 0.28))
+	cp.alignment = BoxContainer.ALIGNMENT_CENTER
+	cp.add_theme_constant_override("separation", 6)
+	cwrap.add_child(cp)
+	cards_title = UIS.label("", 36, UIS.GOLD, true)
 	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cp.add_child(cards_title)
+	cards_sub = UIS.label("", 17)
+	cards_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cp.add_child(cards_sub)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 14)
+	cp.add_child(gap)
 	cards_row = HBoxContainer.new()
 	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	cards_row.add_theme_constant_override("separation", 18)
@@ -3531,98 +3724,195 @@ func _build_ui() -> void:
 
 # ---- home: the title, your creature turning on the spot, and where to go
 func _build_home() -> void:
-	var pc := PanelContainer.new()
-	pc.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	pc.offset_left = 24
-	pc.offset_right = 470
-	pc.offset_top = 24
-	pc.offset_bottom = -24
-	pc.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.86), Color(1, 0.81, 0.25, 0.6), 3, 26))
-	pc.visible = false
-	uroot.add_child(pc)
-	panels["home"] = pc
-	var v := VBoxContainer.new()
-	v.alignment = BoxContainer.ALIGNMENT_CENTER
-	v.add_theme_constant_override("separation", 12)
-	pc.add_child(v)
-	var t1 := _label("TINY", 26, Color(0.75, 0.95, 0.42))
-	t1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(t1)
-	var t2 := _label("TITANS", 58, Color(1, 0.81, 0.25))
-	t2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(t2)
-	home_name = _label("", 22, Color(0.95, 1, 0.9))
-	home_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(home_name)
-	home_blurb = _label("", 15, Color(0.8, 0.9, 0.8))
-	home_blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# the whole home screen is one layer; the creature on its podium shows through the middle
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.visible = false
+	uroot.add_child(root)
+	panels["home"] = root
+	# title
+	var tv := UIS.vbox(0)
+	tv.position = Vector2(26, 14)
+	root.add_child(tv)
+	var t1 := UIS.label("Tiny", 38, UIS.GOLD, true)
+	tv.add_child(t1)
+	var t2 := UIS.label("Titans", 76, Color("ffb52e"), true)
+	t2.add_theme_color_override("font_outline_color", Color("7a3f08"))
+	t2.add_theme_constant_override("outline_size", 6)
+	t2.position.y = -18
+	tv.add_child(t2)
+	var sub := UIS.label("Grow small. Fight big. Five worlds, five bosses and one Mantis King.", 17)
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.custom_minimum_size = Vector2(560, 0)
+	tv.add_child(sub)
+	# the four game modes
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	grid.position = Vector2(20, 238)
+	root.add_child(grid)
+	var modes := [
+		["🏃", "Endless Runner", "Dodge rocks, jump logs, grab bugs. How far can you go?", Color("ff9a3a"), "runner"],
+		["🌍", "Open World", "Five worlds, five bosses. Grow to level 80 and take on each world's boss!", Color("5fd35f"), "world"],
+		["🐛", "Bug Hunt", "Catch the bugs on your list to climb the levels. Great for little hunters!", Color("ffd23a"), "hunt"],
+		["⚔️", "Creature Battles", "Fight a wild creature in the arena. Best of 3 rounds.", Color("ff5a5a"), "battle"],
+	]
+	for md in modes:
+		var card := _mode_card(md[0], md[1], md[2], md[3])
+		var key: String = md[4]
+		card.pressed.connect(func():
+			Sfx.play("click", -6.0, 0.0)
+			if key == "world":
+				_refresh_worlds()
+				_show("worlds")
+			else:
+				_go({"mode": key}))
+		grid.add_child(card)
+	home_best = UIS.label("", 13, UIS.MUTED)
+	home_best.position = Vector2(26, 432)
+	root.add_child(home_best)
+	# settings, top right
+	var gear := UIS.button("⚙️", "dark", 22)
+	gear.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	gear.offset_left = -70
+	gear.offset_right = -16
+	gear.offset_top = 14
+	gear.offset_bottom = 66
+	gear.pressed.connect(func(): _show("settings"))
+	root.add_child(gear)
+	var hint := UIS.label("Drag to spin  ·  tap to say hi", 13, Color(1, 1, 1, 0.75))
+	hint.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hint.offset_left = 0
+	hint.offset_right = 360
+	hint.offset_top = 22
+	root.add_child(hint)
+	# arrows either side of the creature
+	for i in 2:
+		var ab := UIS.button("‹" if i == 0 else "›", "dark", 34)
+		ab.anchor_left = 0.5 if i == 0 else 0.86
+		ab.anchor_right = ab.anchor_left
+		ab.anchor_top = 0.42
+		ab.anchor_bottom = 0.42
+		ab.offset_left = 0
+		ab.offset_right = 56
+		ab.offset_top = -35
+		ab.offset_bottom = 35
+		ab.pressed.connect(_cycle_creature.bind(-1 if i == 0 else 1))
+		root.add_child(ab)
+	# creature card, bottom right
+	var card := UIS.panel(UIS.PANEL, 18, 14)
+	card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	card.offset_left = -560
+	card.offset_right = -20
+	card.offset_top = -250
+	card.offset_bottom = -20
+	root.add_child(card)
+	var cv := UIS.vbox(6)
+	card.add_child(cv)
+	home_name = UIS.label("", 26, UIS.TEXT)
+	cv.add_child(home_name)
+	home_blurb = UIS.label("", 14, UIS.MUTED)
 	home_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(home_blurb)
-	var b1 := _button("Play", 30)
-	b1.pressed.connect(func():
-		_refresh_worlds()
-		_show("worlds"))
-	v.add_child(b1)
-	var mrow := HBoxContainer.new()
-	mrow.add_theme_constant_override("separation", 8)
-	v.add_child(mrow)
-	for md in [["Bug Hunt", "hunt", Color(1.0, 0.62, 0.3)], ["Runner", "runner", Color(0.4, 0.9, 0.75)], ["Battle", "battle", Color(1.0, 0.45, 0.45)]]:
-		var mb := _button(md[0], 18, md[2])
-		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mb.pressed.connect(_go.bind({"mode": md[1]}))
-		mrow.add_child(mb)
-	var b2 := _button("Creatures", 24, Color(0.45, 0.75, 1.0))
-	b2.pressed.connect(func():
-		_refresh_creatures()
-		_show("creatures"))
-	v.add_child(b2)
-	var lrow := HBoxContainer.new()
-	lrow.add_theme_constant_override("separation", 10)
-	v.add_child(lrow)
-	var bl := _button("Lab", 22, Color(0.75, 0.55, 1.0))
-	bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bl.pressed.connect(_open_lab)
-	lrow.add_child(bl)
-	var bg := _button("Bag", 22, Color(1.0, 0.82, 0.35))
-	bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bg.pressed.connect(_open_bag)
-	lrow.add_child(bg)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	v.add_child(row)
-	btn_quality = _button("", 16, Color(0.75, 0.82, 0.95))
-	btn_quality.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cv.add_child(home_blurb)
+	home_chips = UIS.hbox(6)
+	cv.add_child(home_chips)
+	home_stats = UIS.hbox(10)
+	cv.add_child(home_stats)
+	var brow := UIS.hbox(10)
+	cv.add_child(brow)
+	var bc := UIS.button("🎒  Creatures", "primary", 18)
+	bc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bc.custom_minimum_size = Vector2(0, 46)
+	bc.pressed.connect(func(): _open_lab_tab("creatures"))
+	brow.add_child(bc)
+	var be := UIS.button("🎨  Edit", "dark", 18)
+	be.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	be.custom_minimum_size = Vector2(0, 46)
+	be.pressed.connect(func(): _open_lab_tab("edit"))
+	brow.add_child(be)
+	home_boss = UIS.button("", Color("ff6a4a"), 16)
+	home_boss.position = Vector2(20, 460)
+	home_boss.custom_minimum_size = Vector2(552, 58)
+	home_boss.pressed.connect(func():
+		var nxt := mini(3, Save.mantis_stage() + 1)
+		_go({"mode": "throne", "stage": nxt}))
+	root.add_child(home_boss)
+	_build_settings()
+
+## A game-mode card: coloured icon tile, name and a line about it.
+func _mode_card(icon: String, nm: String, desc: String, col: Color) -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(270, 92)
+	b.add_theme_stylebox_override("normal", UIS.box(Color(0.07, 0.14, 0.1, 0.88), Color(1, 1, 1, 0.1), 1, 16))
+	b.add_theme_stylebox_override("hover", UIS.box(Color(0.1, 0.19, 0.13, 0.92), Color(col.r, col.g, col.b, 0.8), 2, 16))
+	b.add_theme_stylebox_override("pressed", UIS.box(Color(0.12, 0.22, 0.15, 0.95), col, 2, 16))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var h := UIS.hbox(12)
+	h.set_anchors_preset(Control.PRESET_FULL_RECT)
+	h.offset_left = 12
+	h.offset_right = -10
+	h.offset_top = 10
+	h.offset_bottom = -10
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(h)
+	var tile := PanelContainer.new()
+	tile.add_theme_stylebox_override("panel", UIS.box(Color(col.r, col.g, col.b, 0.22), Color(col.r, col.g, col.b, 0.7), 1, 10, 4))
+	tile.custom_minimum_size = Vector2(40, 40)
+	tile.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var il := UIS.label(icon, 20)
+	il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tile.add_child(il)
+	h.add_child(tile)
+	var v := UIS.vbox(2)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(v)
+	v.add_child(UIS.label(nm, 16))
+	var d := UIS.label(desc, 12, UIS.MUTED)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.add_theme_constant_override("shadow_offset_y", 0)
+	v.add_child(d)
+	return b
+
+func _build_settings() -> void:
+	var v := _panel("settings", 520, 470)
+	var t := UIS.label("Settings", 30, UIS.GOLD, true)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	btn_quality = UIS.button("", "dark", 17)
 	btn_quality.pressed.connect(_cycle_quality)
-	row.add_child(btn_quality)
-	var bs := _button("Show stats" if not show_stats else "Hide stats", 16, Color(0.75, 0.82, 0.95))
-	bs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_child(btn_quality)
+	var bsn := UIS.button("🔊  Sound: on" if Sfx.sound_on else "🔇  Sound: off", "dark", 17)
+	bsn.pressed.connect(func():
+		Sfx.set_sound_on(not Sfx.sound_on)
+		bsn.text = "🔊  Sound: on" if Sfx.sound_on else "🔇  Sound: off")
+	v.add_child(bsn)
+	var bmu := UIS.button("🎵  Music: on" if Sfx.music_on else "🎵  Music: off", "dark", 17)
+	bmu.pressed.connect(func():
+		Sfx.set_music_on(not Sfx.music_on)
+		bmu.text = "🎵  Music: on" if Sfx.music_on else "🎵  Music: off")
+	v.add_child(bmu)
+	var bs := UIS.button("📊  Show stats" if not show_stats else "📊  Hide stats", "dark", 17)
 	bs.pressed.connect(func():
 		show_stats = not show_stats
 		lbl_stats.visible = show_stats
-		bs.text = "Hide stats" if show_stats else "Show stats"
+		bs.text = "📊  Hide stats" if show_stats else "📊  Show stats"
 		_save_settings())
-	row.add_child(bs)
-	var arow := HBoxContainer.new()
-	arow.add_theme_constant_override("separation", 10)
-	v.add_child(arow)
-	var bsn := _button("Sound: on" if Sfx.sound_on else "Sound: off", 16, Color(0.75, 0.82, 0.95))
-	bsn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bsn.pressed.connect(func():
-		Sfx.set_sound_on(not Sfx.sound_on)
-		bsn.text = "Sound: on" if Sfx.sound_on else "Sound: off")
-	arow.add_child(bsn)
-	var bmu := _button("Music: on" if Sfx.music_on else "Music: off", 16, Color(0.75, 0.82, 0.95))
-	bmu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bmu.pressed.connect(func():
-		Sfx.set_music_on(not Sfx.music_on)
-		bmu.text = "Music: on" if Sfx.music_on else "Music: off")
-	arow.add_child(bmu)
-	var bt := _button("Test tools: on (everything unlocked, skip levels)" if test_tools else "Test tools: off", 14, Color(0.7, 0.7, 0.7))
+	v.add_child(bs)
+	var bt := UIS.button("🧪  Test tools: on (everything unlocked)" if test_tools else "🧪  Test tools: off", "dark", 15)
 	bt.pressed.connect(func():
 		test_tools = not test_tools
 		Save.test_all = test_tools
-		bt.text = "Test tools: on (everything unlocked, skip levels)" if test_tools else "Test tools: off")
+		bt.text = "🧪  Test tools: on (everything unlocked)" if test_tools else "🧪  Test tools: off"
+		_show_home())
 	v.add_child(bt)
+	var done := UIS.button("Done", "primary", 18)
+	done.pressed.connect(_show_home)
+	v.add_child(done)
 
 func _place_on_podium() -> void:
 	var f := player.footprint()
@@ -3657,13 +3947,44 @@ func _show_home() -> void:
 	var S: Dictionary = Data.SPECIES[player.species]
 	home_name.text = S.name
 	home_blurb.text = S.blurb
+	for c in home_chips.get_children():
+		c.queue_free()
+	var L := Save.loadout(player.species)
+	for k in L.skills:
+		home_chips.add_child(UIS.chip("%s %s" % [Data.SKILLS[k].icon, Data.SKILLS[k].name]))
+	if L.artifact != "":
+		home_chips.add_child(UIS.chip("💎 " + Data.ARTIFACTS[L.artifact].name, Data.RARITY[Data.ARTIFACTS[L.artifact].rarity].color))
+	if L.skills.is_empty():
+		home_chips.add_child(UIS.chip("No skills yet: pick 3 in Edit", UIS.MUTED))
+	for c in home_stats.get_children():
+		c.queue_free()
+	var names := ["SPEED", "JUMP", "STRENGTH", "STEALTH", "DEFENSE"]
+	for i in 5:
+		var sv := UIS.vbox(2)
+		sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sv.add_child(UIS.heading(names[i], UIS.MUTED, 10))
+		sv.add_child(UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 6.0))
+		home_stats.add_child(sv)
+	var bests: Array = []
+	if Save.best("runner") > 0:
+		bests.append("Runner best %d" % Save.best("runner"))
+	if Save.best("hunt") > 0:
+		bests.append("Bug Hunt best %d" % Save.best("hunt"))
+	if Save.stat("wins") > 0:
+		bests.append("%d battles won" % Save.stat("wins"))
+	bests.append("%d stars" % Save.total_stars())
+	home_best.text = "   ·   ".join(bests)
+	home_boss.visible = Save.all_worlds_beaten() or test_tools
+	if home_boss.visible:
+		var nxt := mini(3, Save.mantis_stage() + 1)
+		home_boss.text = "👑  MAIN BOSS:  %s  (stage %d of 3)" % [Data.MAIN_STAGES[nxt - 1].boss_name, nxt]
 	hud.visible = false
 	_show("home")
 
 # ---- first launch: pick a starter
 func _build_starter() -> void:
 	var v := _panel("starter", 760, 420)
-	var t := _label("Pick your first creature!", 34, Color(1, 0.84, 0.28))
+	var t := UIS.label("Pick your first creature!", 34, UIS.LIME, true)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
 	var row := HBoxContainer.new()
@@ -3706,76 +4027,166 @@ func _crit_button(sp: String, open: bool) -> Button:
 	return b
 
 # ---- worlds
+const WORLD_LOOK := {
+	"forest": ["🌲", "2f7a3a", "17402a"], "safari": ["🦒", "b7892a", "6b4a1a"], "amazon": ["🌴", "1f7a55", "0f3d33"],
+	"desert": ["🏜️", "8a6a4a", "4a3324"], "ice": ["❄️", "5a6a86", "262c40"], "throne": ["👑", "7a3a6a", "2c1630"]}
+
 func _build_worlds() -> void:
-	var v := _panel("worlds", 900, 600)
-	var t := _label("Choose a world", 32, Color(1, 0.84, 0.28))
+	var v := _panel("worlds", 1180, 560)
+	var t := UIS.label("Choose a world", 34, UIS.LIME, true)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
+	world_sub = UIS.label("", 17, UIS.MUTED)
+	world_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(world_sub)
 	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(860, 450)
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.custom_minimum_size = Vector2(1140, 360)
+	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	v.add_child(sc)
 	world_list = VBoxContainer.new()
 	world_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	world_list.add_theme_constant_override("separation", 10)
+	world_list.add_theme_constant_override("separation", 12)
 	sc.add_child(world_list)
-	var back := _button("Back", 20, Color(0.85, 0.85, 0.8))
+	var back := UIS.button("Back", "primary", 20)
+	back.custom_minimum_size = Vector2(160, 52)
+	back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	back.pressed.connect(_show_home)
 	v.add_child(back)
+
+## One coloured world card: icon, name, blurb, boss, stars and how to play or unlock it.
+func _world_card(key: String, nm: String, desc: String, boss: String, boss_name: String, open: bool, stars: Array, foot: String) -> Button:
+	var L: Array = WORLD_LOOK.get(key, WORLD_LOOK.forest)
+	var c1 := Color(L[1])
+	var c2 := Color(L[2])
+	if not open:
+		c1 = c1.lerp(Color(0.3, 0.3, 0.32), 0.5)
+		c2 = c2.lerp(Color(0.15, 0.15, 0.17), 0.5)
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(212, 300)
+	b.clip_contents = true
+	var sb := UIS.box(c1, Color(1, 1, 1, 0.12), 1, 18, 0)
+	b.add_theme_stylebox_override("normal", sb)
+	b.add_theme_stylebox_override("hover", UIS.box(c1.lightened(0.08), UIS.LIME if open else Color(1, 1, 1, 0.2), 2, 18, 0))
+	b.add_theme_stylebox_override("pressed", UIS.box(c1.lightened(0.15), UIS.LIME, 3, 18, 0))
+	b.add_theme_stylebox_override("disabled", sb)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	# soft top-to-bottom shade
+	var g := Gradient.new()
+	g.set_color(0, Color(c1, 0.0))
+	g.set_color(1, Color(c2, 1.0))
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.fill_from = Vector2(0, 0)
+	gt.fill_to = Vector2(0, 1)
+	var shade := Panel.new()
+	var stx := StyleBoxTexture.new()
+	stx.texture = gt
+	shade.add_theme_stylebox_override("panel", stx)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.offset_left = 2
+	shade.offset_right = -2
+	shade.offset_top = 40
+	shade.offset_bottom = -2
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(shade)
+	var v := UIS.vbox(6)
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 14
+	v.offset_right = -14
+	v.offset_top = 14
+	v.offset_bottom = -14
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	var ic := UIS.label(L[0], 30)
+	if not open:
+		ic.modulate = Color(1, 1, 1, 0.5)
+	v.add_child(ic)
+	v.add_child(UIS.label(nm, 24, UIS.TEXT if open else UIS.MUTED, true))
+	var d := UIS.label(desc, 13, Color(1, 1, 1, 0.9) if open else UIS.MUTED)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.custom_minimum_size = Vector2(0, 54)
+	v.add_child(d)
+	var bh := UIS.hbox(8)
+	var tr := TextureRect.new()
+	tr.texture = _thumb(boss)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.custom_minimum_size = Vector2(52, 44)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var beaten := foot.begins_with("Beaten")
+	if not beaten:
+		tr.modulate = Color(0, 0, 0, 0.85)
+	bh.add_child(tr)
+	var bl := UIS.label("Boss: " + (boss_name if beaten else "???"), 14, UIS.TEXT if open else UIS.MUTED)
+	bl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bh.add_child(bl)
+	v.add_child(bh)
+	var sp := Control.new()
+	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(sp)
+	if not stars.is_empty():
+		var sl := ""
+		for s2 in stars:
+			sl += "⭐" if s2 else "☆"
+		v.add_child(UIS.label(sl, 20, UIS.GOLD))
+	var fl := UIS.label(foot, 15, UIS.GOLD if open else UIS.MUTED)
+	fl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(fl)
+	b.disabled = not open
+	return b
 
 func _refresh_worlds() -> void:
 	for c in world_list.get_children():
 		c.queue_free()
 	var sp := player.species
+	var row := UIS.hbox(12)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	world_list.add_child(row)
+	var got := 0
 	for i in Data.WORLDS.size():
 		var w: Dictionary = Data.WORLDS[i]
 		var open := Save.world_open(i) or test_tools
 		var st := Save.world_stars(sp, w.key)
-		var stars := ""
-		for b in st:
-			stars += "*" if b else "-"
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 8)
-		world_list.add_child(row)
-		var b := _button("", 20, Color(0.56, 0.88, 0.29) if open else Color(0.45, 0.45, 0.45))
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.custom_minimum_size = Vector2(0, 74)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		for s2 in st:
+			got += 1 if s2 else 0
 		var beaten := Save.world_beaten(w.key)
-		if open:
-			b.text = "%s   [%s]%s\n%s  Boss: %s" % [w.name, stars, "   Beaten" if beaten else "", w.desc, w.boss_name]
-		else:
-			b.text = "%s   (locked)\nBeat %s to unlock" % [w.name, Data.WORLDS[i - 1].boss_name]
-		b.disabled = not open
-		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var foot := ("Beaten ✓ · play again" if beaten else "▶  Play") if open else "🔒 Beat %s to unlock" % Data.WORLDS[i - 1].boss_name
+		var col := UIS.vbox(6)
+		row.add_child(col)
+		var b := _world_card(w.key, w.name, w.desc, w.boss, w.boss_name, open, st, foot)
 		b.pressed.connect(_go.bind({"mode": "world", "world": w.key, "start_level": 1}))
-		row.add_child(b)
+		col.add_child(b)
 		if test_tools and open:
+			var tr2 := UIS.hbox(4)
 			for L in [30, 60, 80]:
-				var tb := _button("L%d" % L, 16, Color(1.0, 0.6, 0.35))
-				tb.custom_minimum_size = Vector2(64, 74)
+				var tb := UIS.button("L%d" % L, Color(1.0, 0.6, 0.35), 14)
+				tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				tb.pressed.connect(_go.bind({"mode": "world", "world": w.key, "start_level": L}))
-				row.add_child(tb)
+				tr2.add_child(tb)
+			col.add_child(tr2)
+	world_sub.text = "Stars for %s: %d / %d" % [Save.display_name(sp), got, Data.WORLDS.size() * 3]
 	# the final boss: open once every world is beaten
 	if Save.all_worlds_beaten() or test_tools:
 		var done := Save.mantis_stage()
 		var nxt := mini(3, done + 1)
 		var S: Dictionary = Data.MAIN_STAGES[nxt - 1]
-		var b := _button("MAIN BOSS: %s\n%s%s" % [S.boss_name, S.boss_title, "   (all 3 stages beaten)" if done >= 3 else "   Stage %d of 3" % nxt], 22, Color(1.0, 0.45, 0.4))
-		b.custom_minimum_size = Vector2(0, 80)
+		var mr := UIS.hbox(10)
+		mr.alignment = BoxContainer.ALIGNMENT_CENTER
+		world_list.add_child(mr)
+		var b := UIS.button("👑  MAIN BOSS: %s  ·  %s" % [S.boss_name, "all 3 stages beaten" if done >= 3 else "Stage %d of 3" % nxt], "gold", 20)
+		b.custom_minimum_size = Vector2(560, 60)
 		b.pressed.connect(_go.bind({"mode": "throne", "stage": nxt}))
-		world_list.add_child(b)
+		mr.add_child(b)
 		if done >= 3 or test_tools:
-			var row := HBoxContainer.new()
-			row.alignment = BoxContainer.ALIGNMENT_CENTER
-			row.add_theme_constant_override("separation", 10)
-			world_list.add_child(row)
 			for k in 3:
-				var rb := _button("Replay stage %d" % (k + 1), 16, Color(1.0, 0.6, 0.5))
+				var rb := UIS.button("Stage %d" % (k + 1), "dark", 15)
+				rb.custom_minimum_size = Vector2(0, 60)
 				rb.pressed.connect(_go.bind({"mode": "throne", "stage": k + 1}))
-				row.add_child(rb)
+				mr.add_child(rb)
 	else:
-		var n := _label("Beat every world's boss to face the Main Boss.", 16, Color(0.8, 0.9, 0.8))
+		var n := UIS.label("👑  Beat every world's boss to face the Main Boss.", 16, UIS.MUTED)
 		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		world_list.add_child(n)
 
@@ -3784,159 +4195,434 @@ func _go(pend: Dictionary) -> void:
 	Save.pending = pend
 	get_tree().reload_current_scene()
 
-# ---- creatures
-func _build_creatures() -> void:
-	var v := _panel("creatures", 1180, 660)
-	var t := _label("Creatures", 30, Color(1, 0.84, 0.28))
-	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(t)
-	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(1140, 400)
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	v.add_child(sc)
-	crit_grid = GridContainer.new()
-	crit_grid.columns = 7
-	crit_grid.add_theme_constant_override("h_separation", 10)
-	crit_grid.add_theme_constant_override("v_separation", 10)
-	sc.add_child(crit_grid)
-	crit_info = _label("", 17, Color(0.9, 1, 0.9))
-	crit_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	crit_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(crit_info)
-	skin_row = HBoxContainer.new()
-	skin_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	skin_row.add_theme_constant_override("separation", 8)
-	v.add_child(skin_row)
-	var back := _button("Done", 20, Color(0.85, 0.85, 0.8))
-	back.pressed.connect(_show_home)
-	v.add_child(back)
+# ---- the Lab: My Creatures, Artifacts, Collection and Edit, with your creature in the middle
+const LAB_TABS := [["creatures", "🎒  My Creatures"], ["bag", "🎁  Artifacts"], ["collect", "🏆  Collection"], ["edit", "🎨  Edit"]]
+const SWATCHES := ["3fbf4a", "2e7d3a", "b8f24c", "2a63d6", "3ec6e0", "7a4fd6", "e0403a", "f08a2a", "f5c43a", "d0a26a", "7a4a2a", "3a2f28", "7a7468", "efe0c0", "f6f3ea", "ff7ab8", "18181a", "b07a4a"]
 
-func _refresh_creatures() -> void:
-	for c in crit_grid.get_children():
+func _build_lab() -> void:
+	lab_bar = UIS.hbox(10)
+	lab_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	lab_bar.offset_left = 16
+	lab_bar.offset_right = -16
+	lab_bar.offset_top = 10
+	lab_bar.offset_bottom = 58
+	lab_bar.visible = false
+	uroot.add_child(lab_bar)
+	var back := UIS.button("←  Back", "dark", 17)
+	back.custom_minimum_size = Vector2(130, 0)
+	back.pressed.connect(func():
+		_save_lab()
+		_show_home())
+	lab_bar.add_child(back)
+	for t in LAB_TABS:
+		var b := UIS.button(t[1], "dark", 17)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(_open_lab_tab.bind(t[0]))
+		lab_bar.add_child(b)
+		lab_tab_btns[t[0]] = b
+	# My Creatures: the full list on the left, details on the right
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.visible = false
+	uroot.add_child(root)
+	panels["creatures"] = root
+	var left := _lab_column(root, true, 330)
+	lab_list_a = GridContainer.new()
+	lab_list_a.columns = 2
+	lab_list_a.add_theme_constant_override("h_separation", 8)
+	lab_list_a.add_theme_constant_override("v_separation", 8)
+	left.add_child(lab_list_a)
+	var right := _lab_column(root, false, 380)
+	lab_info_a = UIS.vbox(8)
+	right.add_child(lab_info_a)
+	# Edit: creature list on the left, design tools on the right
+	var er := Control.new()
+	er.set_anchors_preset(Control.PRESET_FULL_RECT)
+	er.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	er.visible = false
+	uroot.add_child(er)
+	panels["edit"] = er
+	var el := _lab_column(er, true, 300)
+	el.add_child(UIS.heading("1  Pick a creature"))
+	lab_list_b = GridContainer.new()
+	lab_list_b.columns = 2
+	lab_list_b.add_theme_constant_override("h_separation", 8)
+	lab_list_b.add_theme_constant_override("v_separation", 8)
+	el.add_child(lab_list_b)
+	var erc := _lab_column(er, false, 400)
+	erc.add_child(UIS.heading("2  Design it"))
+	var sub := UIS.hbox(6)
+	erc.add_child(sub)
+	for t in [["colours", "Colours"], ["skills", "Skills"], ["artifact", "Artifact"], ["name", "Nickname"]]:
+		var b := UIS.button(t[1], "dark", 14)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func():
+			lab_sub = t[0]
+			_refresh_edit())
+		sub.add_child(b)
+		lab_sub_btns[t[0]] = b
+	lab_design = UIS.vbox(8)
+	erc.add_child(lab_design)
+	# power stats under the creature
+	lab_stats_card = UIS.panel(UIS.PANEL, 16, 12)
+	lab_stats_card.anchor_left = 0.5
+	lab_stats_card.anchor_right = 0.5
+	lab_stats_card.anchor_top = 1.0
+	lab_stats_card.anchor_bottom = 1.0
+	lab_stats_card.offset_left = -300 + 0
+	lab_stats_card.offset_right = 250
+	lab_stats_card.offset_top = -132
+	lab_stats_card.offset_bottom = -14
+	er.add_child(lab_stats_card)
+	lab_stats_box = UIS.vbox(6)
+	lab_stats_card.add_child(lab_stats_box)
+	# Collection: feathers, the golden egg and stars
+	var cr := Control.new()
+	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cr.visible = false
+	uroot.add_child(cr)
+	panels["collect"] = cr
+	var cc := _lab_column(cr, true, 640)
+	lab_collect = UIS.vbox(10)
+	cc.add_child(lab_collect)
+
+## A scrolling glass column on the left or right side of the Lab.
+func _lab_column(parent: Control, left: bool, w: float) -> VBoxContainer:
+	var pc := UIS.panel(UIS.PANEL, 18, 12)
+	if left:
+		pc.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+		pc.offset_left = 16
+		pc.offset_right = 16 + w
+	else:
+		pc.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+		pc.offset_left = -16 - w
+		pc.offset_right = -16
+	pc.offset_top = 70
+	pc.offset_bottom = -14
+	parent.add_child(pc)
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	pc.add_child(sc)
+	var v := UIS.vbox(8)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(v)
+	return v
+
+func _open_lab_tab(t: String) -> void:
+	_save_lab()
+	lab_tab = t
+	var L := Save.loadout(player.species)
+	lab_pick = L.skills.duplicate()
+	lab_art = L.artifact
+	if t == "bag":
+		_open_bag()
+	else:
+		_show(t)
+	match t:
+		"creatures":
+			_fill_list(lab_list_a)
+			_lab_info()
+		"edit":
+			_fill_list(lab_list_b)
+			_refresh_edit()
+		"collect":
+			_refresh_collect()
+	for k in lab_tab_btns:
+		var on: bool = k == t
+		var b: Button = lab_tab_btns[k]
+		b.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 14))
+		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
+			b.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
+
+func _save_lab() -> void:
+	if lab_tab != "":
+		Save.set_loadout(player.species, lab_pick, lab_art)
+
+func _fill_list(g: GridContainer) -> void:
+	for c in g.get_children():
 		c.queue_free()
 	for sp in Data.ORDER:
 		var open := Save.is_unlocked(sp)
-		var b := _crit_button(sp, open)
-		b.custom_minimum_size = Vector2(150, 170)
-		b.pressed.connect(_pick_creature.bind(sp))
-		crit_grid.add_child(b)
-	_pick_creature(player.species)
+		var b := _crit_tile(sp, open, sp == player.species)
+		b.pressed.connect(_lab_choose.bind(sp))
+		g.add_child(b)
 
-func _pick_creature(sp: String) -> void:
-	pick_sp = sp
-	for c in skin_row.get_children():
-		c.queue_free()
+## A creature tile: picture, name, and how to unlock it when it's locked.
+func _crit_tile(sp: String, open: bool, on: bool) -> Button:
 	var S: Dictionary = Data.SPECIES[sp]
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(140, 150)
+	var col := UIS.GOLD if S.get("legendary", false) else UIS.LIME
+	b.add_theme_stylebox_override("normal", UIS.box(Color(0.08, 0.16, 0.11, 0.95), col if on else Color(1, 1, 1, 0.08), 3 if on else 1, 14))
+	b.add_theme_stylebox_override("hover", UIS.box(Color(0.11, 0.2, 0.14, 0.95), col, 2, 14))
+	b.add_theme_stylebox_override("pressed", UIS.box(Color(0.13, 0.23, 0.16, 0.95), col, 3, 14))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var v := UIS.vbox(2)
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.offset_left = 6
+	v.offset_right = -6
+	v.offset_top = 6
+	v.offset_bottom = -6
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	var tr := TextureRect.new()
+	tr.texture = _thumb(sp)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.custom_minimum_size = Vector2(0, 74)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if not open:
+		tr.modulate = Color(0.25, 0.25, 0.25)
+	v.add_child(tr)
+	var nl := UIS.label(("🔒 " if not open else "") + S.name, 13, UIS.GOLD if not open else UIS.TEXT)
+	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(nl)
+	if not open:
+		var gl := UIS.label(Data.goal_text(sp), 11, UIS.MUTED)
+		gl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(gl)
+	return b
+
+func _lab_choose(sp: String) -> void:
 	if not Save.is_unlocked(sp):
-		crit_info.text = "%s  (locked)\nHow to unlock: %s" % [S.name, Data.goal_text(sp)]
+		Sfx.play("hurt", -10.0, 0.0)
 		return
-	crit_info.text = "%s: %s" % [S.name, S.blurb]
+	_save_lab()
 	if sp != player.species:
 		Save.set_active(sp, "")
 		_make_player()
-		lbl_name.text = S.name
-	if S.has("skins"):
-		var cur := player.skin if player.skin != "" else String(S.skins.keys()[0])
-		for sk in S.skins:
-			var ok := Save.skin_unlocked(sk)
-			var b := _button(S.skins[sk] if ok else "%s (locked)" % S.skins[sk], 15, Color(1, 0.84, 0.28) if sk == cur else Color(0.75, 0.82, 0.95))
-			b.disabled = not ok
-			if not ok:
-				b.tooltip_text = "Unlock: %s" % _skin_goal(sk)
-			b.pressed.connect(_pick_skin.bind(sp, sk))
-			skin_row.add_child(b)
+		lbl_name.text = Save.display_name(sp)
+		_place_on_podium()
+	var L := Save.loadout(sp)
+	lab_pick = L.skills.duplicate()
+	lab_art = L.artifact
+	player.act("happy")
+	_open_lab_tab(lab_tab)
 
-func _pick_skin(sp: String, sk: String) -> void:
-	Save.set_active(sp, sk)
-	_make_player()
-	_pick_creature(sp)
+func _lab_info() -> void:
+	for c in lab_info_a.get_children():
+		c.queue_free()
+	var sp := player.species
+	var S: Dictionary = Data.SPECIES[sp]
+	lab_info_a.add_child(UIS.label(Save.display_name(sp), 24))
+	var bl := UIS.label(S.blurb, 14, UIS.MUTED)
+	bl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab_info_a.add_child(bl)
+	lab_info_a.add_child(UIS.heading("Power stats"))
+	lab_info_a.add_child(_stat_rows(S))
+	lab_info_a.add_child(UIS.heading("Stars"))
+	var sr := UIS.vbox(4)
+	for w in Data.WORLDS:
+		var st := Save.world_stars(sp, w.key)
+		var line := ""
+		for b2 in st:
+			line += "⭐" if b2 else "☆"
+		sr.add_child(UIS.label("%s   %s" % [line, w.name], 14))
+	lab_info_a.add_child(sr)
+	if S.has("skins"):
+		lab_info_a.add_child(UIS.heading("Skins"))
+		lab_info_a.add_child(_skin_row(sp))
+	var go := UIS.button("🎨  Edit this creature", "primary", 17)
+	go.pressed.connect(_open_lab_tab.bind("edit"))
+	lab_info_a.add_child(go)
+
+func _stat_rows(S: Dictionary) -> VBoxContainer:
+	var v := UIS.vbox(4)
+	var names := ["Speed", "Jump", "Strength", "Stealth", "Defense"]
+	for i in 5:
+		var h := UIS.hbox(8)
+		var l := UIS.label(names[i], 13, UIS.MUTED)
+		l.custom_minimum_size = Vector2(80, 0)
+		h.add_child(l)
+		var pb := UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 8.0)
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(pb)
+		h.add_child(UIS.label(str(S.stats[i]), 13))
+		v.add_child(h)
+	return v
+
+func _skin_row(sp: String) -> GridContainer:
+	var S: Dictionary = Data.SPECIES[sp]
+	var g := GridContainer.new()
+	g.columns = 3
+	g.add_theme_constant_override("h_separation", 6)
+	g.add_theme_constant_override("v_separation", 6)
+	var cur := player.skin if player.skin != "" else String(S.skins.keys()[0])
+	for sk in S.skins:
+		var ok := Save.skin_unlocked(sk)
+		var on: bool = sk == cur
+		var b := UIS.button(("" if ok else "🔒 ") + S.skins[sk], "primary" if on else "dark", 13)
+		b.custom_minimum_size = Vector2(0, 40)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.tooltip_text = "" if ok else "Unlock: " + _skin_goal(sk)
+		b.pressed.connect(func():
+			if not ok:
+				lab_toast("%s: %s" % [S.skins[sk], _skin_goal(sk)])
+				return
+			Save.set_active(sp, sk)
+			_make_player()
+			_place_on_podium()
+			player.act("happy")
+			_open_lab_tab(lab_tab))
+		g.add_child(b)
+	return g
 
 func _skin_goal(sk: String) -> String:
 	var g: Array = Data.SKIN_GOALS.get(sk, [])
 	if g.is_empty():
 		return ""
-	match g[0]:
-		"world": return "reach level %d in Open World" % g[1]
-		"hunt": return "score %d in Bug Hunt" % g[1]
-		"runner": return "score %d in Endless Runner" % g[1]
-		"wins": return "win %d battles" % g[1]
-		"mantisStage": return "beat the Angry Mantis King"
-	return ""
+	if g[0] == "mantisStage":
+		return "beat the Angry Mantis King"
+	return Data.goal_line(g).to_lower()
 
+func lab_toast(t: String) -> void:
+	say(t, 2.0)
+	lbl_say.visible = true
 
-# ---- Lab: pick 3 skills and an artifact for the current creature
-func _build_lab() -> void:
-	var v := _panel("lab", 1180, 680)
-	var t := _label("Lab", 30, Color(1, 0.84, 0.28))
-	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(t)
-	var st := _label("Skills (pick 3)", 20, Color(0.8, 0.95, 1.0))
-	v.add_child(st)
-	lab_skills = GridContainer.new()
-	lab_skills.columns = 5
-	lab_skills.add_theme_constant_override("h_separation", 8)
-	lab_skills.add_theme_constant_override("v_separation", 8)
-	v.add_child(lab_skills)
-	var at := _label("Artifact (one at a time)", 20, Color(0.8, 0.95, 1.0))
-	v.add_child(at)
-	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(1140, 96)
-	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	v.add_child(sc)
-	lab_arts = GridContainer.new()
-	lab_arts.columns = 20
-	lab_arts.add_theme_constant_override("h_separation", 8)
-	sc.add_child(lab_arts)
-	lab_info = _label("", 16, Color(0.9, 1, 0.9))
-	lab_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lab_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lab_info.custom_minimum_size = Vector2(1100, 48)
-	v.add_child(lab_info)
-	var done := _button("Save and close", 22)
-	done.pressed.connect(func():
-		Save.set_loadout(player.species, lab_pick, lab_art)
-		_show_home())
-	v.add_child(done)
-
-func _open_lab() -> void:
-	var L := Save.loadout(player.species)
-	lab_pick = L.skills.duplicate()
-	lab_art = L.artifact
-	_refresh_lab()
-	_show("lab")
-
-func _refresh_lab() -> void:
-	(panels.lab.get_child(0).get_child(0) as Label).text = "Lab: %s" % Data.SPECIES[player.species].name
-	for c in lab_skills.get_children():
+func _refresh_edit() -> void:
+	for k in lab_sub_btns:
+		var on: bool = k == lab_sub
+		var b: Button = lab_sub_btns[k]
+		b.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 12))
+		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
+			b.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
+	for c in lab_design.get_children():
 		c.queue_free()
-	for k in Data.SKILLS:
-		var S: Dictionary = Data.SKILLS[k]
-		var ok := Save.skill_unlocked(k)
-		var on: bool = k in lab_pick
-		var b := _button(S.name if ok else "%s (locked)" % S.name, 15, Color(1, 0.84, 0.28) if on else Color(0.75, 0.82, 0.95) if ok else Color(0.45, 0.45, 0.45))
-		b.custom_minimum_size = Vector2(216, 44)
-		b.pressed.connect(_lab_skill.bind(k))
-		lab_skills.add_child(b)
-	for c in lab_arts.get_children():
+	var sp := player.species
+	var S: Dictionary = Data.SPECIES[sp]
+	match lab_sub:
+		"colours":
+			if S.has("skins"):
+				lab_design.add_child(UIS.heading("Skin", UIS.MUTED, 13))
+				lab_design.add_child(_skin_row(sp))
+			var cols: Dictionary = Save.loadout(sp).colors
+			for part in [["body", "Body"], ["belly", "Belly"], ["eyes", "Eyes"]]:
+				lab_design.add_child(UIS.heading(part[1], UIS.MUTED, 13))
+				var g := GridContainer.new()
+				g.columns = 9
+				g.add_theme_constant_override("h_separation", 6)
+				g.add_theme_constant_override("v_separation", 6)
+				for hx in SWATCHES:
+					var c := Color(hx)
+					var on: bool = cols.get(part[0], "") == "#" + hx
+					var sw := Button.new()
+					sw.focus_mode = Control.FOCUS_NONE
+					sw.custom_minimum_size = Vector2(34, 34)
+					sw.add_theme_stylebox_override("normal", UIS.box(c, Color.WHITE if on else Color(0, 0, 0, 0.3), 3 if on else 1, 17, 0))
+					sw.add_theme_stylebox_override("hover", UIS.box(c.lightened(0.1), Color.WHITE, 2, 17, 0))
+					sw.add_theme_stylebox_override("pressed", UIS.box(c, Color.WHITE, 3, 17, 0))
+					sw.pressed.connect(_set_color.bind(part[0], "#" + hx))
+					g.add_child(sw)
+				lab_design.add_child(g)
+			var rs := UIS.button("↺  Original colours", "dark", 14)
+			rs.pressed.connect(func():
+				Save.set_colors(sp, {})
+				_make_player()
+				_place_on_podium()
+				_refresh_edit())
+			lab_design.add_child(rs)
+		"skills":
+			lab_design.add_child(UIS.label("Pick 3 skills (%d picked)" % lab_pick.size(), 14, UIS.MUTED))
+			var g := GridContainer.new()
+			g.columns = 2
+			g.add_theme_constant_override("h_separation", 6)
+			g.add_theme_constant_override("v_separation", 6)
+			for k in Data.SKILLS:
+				var K: Dictionary = Data.SKILLS[k]
+				var ok := Save.skill_unlocked(k)
+				var on: bool = k in lab_pick
+				var b := UIS.button("%s  %s" % [K.icon if ok else "🔒", K.name], "gold" if on else "dark", 13)
+				b.custom_minimum_size = Vector2(0, 42)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				b.pressed.connect(_lab_skill.bind(k))
+				g.add_child(b)
+			lab_design.add_child(g)
+			lab_detail = UIS.label("Tap a skill to add or remove it.", 14)
+			lab_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lab_design.add_child(lab_detail)
+		"artifact":
+			lab_design.add_child(UIS.label("Equip one artifact. Find more in chests.", 14, UIS.MUTED))
+			var g := GridContainer.new()
+			g.columns = 4
+			g.add_theme_constant_override("h_separation", 6)
+			g.add_theme_constant_override("v_separation", 6)
+			var none := UIS.button("None", "gold" if lab_art == "" else "dark", 14)
+			none.custom_minimum_size = Vector2(80, 80)
+			none.pressed.connect(func():
+				lab_art = ""
+				_save_lab()
+				_refresh_edit())
+			g.add_child(none)
+			for k in Data.ART_ORDER:
+				if not Save.owns(k):
+					continue
+				var b := _art_button(k, k == lab_art)
+				b.custom_minimum_size = Vector2(80, 80)
+				b.pressed.connect(func():
+					lab_art = k
+					_save_lab()
+					_refresh_edit())
+				g.add_child(b)
+			lab_design.add_child(g)
+			if lab_art != "":
+				var d := UIS.label("%s (Level %d): %s" % [Data.ARTIFACTS[lab_art].name, Save.art_level(lab_art), Data.art_desc(lab_art, Save.art_level(lab_art), Save.mantis_stage())], 14)
+				d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				lab_design.add_child(d)
+		"name":
+			lab_design.add_child(UIS.label("Give your creature a nickname", 14, UIS.MUTED))
+			var le := LineEdit.new()
+			le.text = Save.loadout(sp).nick
+			le.placeholder_text = S.name
+			le.max_length = 18
+			le.add_theme_font_size_override("font_size", 20)
+			le.add_theme_stylebox_override("normal", UIS.box(Color(0, 0, 0, 0.3), Color(1, 1, 1, 0.2), 1, 12))
+			le.text_changed.connect(func(t):
+				Save.set_nick(sp, t)
+				lbl_name.text = Save.display_name(sp))
+			lab_design.add_child(le)
+	# stats under the creature
+	for c in lab_stats_box.get_children():
 		c.queue_free()
-	var none := _button("None", 15, Color(1, 0.84, 0.28) if lab_art == "" else Color(0.75, 0.82, 0.95))
-	none.custom_minimum_size = Vector2(84, 84)
-	none.pressed.connect(_lab_artifact.bind(""))
-	lab_arts.add_child(none)
-	for k in Data.ART_ORDER:
-		if not Save.owns(k):
-			continue
-		var b := _art_button(k, k == lab_art)
-		b.pressed.connect(_lab_artifact.bind(k))
-		lab_arts.add_child(b)
-	var parts: Array = []
+	var top := UIS.hbox(8)
+	top.add_child(UIS.label(Save.display_name(sp), 20))
+	lab_stats_box.add_child(top)
+	var chips := UIS.hbox(6)
 	for k in lab_pick:
-		parts.append(Data.SKILLS[k].name)
-	lab_info.text = "Skills: %s%s" % [", ".join(parts) if parts.size() > 0 else "none", "\nArtifact: %s (Level %d): %s" % [Data.ARTIFACTS[lab_art].name, Save.art_level(lab_art), Data.art_desc(lab_art, Save.art_level(lab_art), Save.mantis_stage())] if lab_art != "" else "\nNo artifact yet: find chests in Open World and open them in your Bag."]
+		chips.add_child(UIS.chip("%s %s" % [Data.SKILLS[k].icon, Data.SKILLS[k].name]))
+	if lab_pick.is_empty():
+		chips.add_child(UIS.chip("No skills yet. Pick 3 in Skills.", UIS.MUTED))
+	lab_stats_box.add_child(chips)
+	var sh := UIS.hbox(10)
+	var names := ["SPEED", "JUMP", "STRENGTH", "STEALTH", "DEFENSE"]
+	for i in 5:
+		var sv := UIS.vbox(2)
+		sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sv.add_child(UIS.heading(names[i], UIS.MUTED, 10))
+		sv.add_child(UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 6.0))
+		sh.add_child(sv)
+	lab_stats_box.add_child(sh)
+
+func _set_color(part: String, hx: String) -> void:
+	var sp := player.species
+	var cols: Dictionary = Save.loadout(sp).colors.duplicate()
+	cols[part] = hx
+	Save.set_colors(sp, cols)
+	_make_player()
+	_place_on_podium()
+	_refresh_edit()
 
 func _lab_skill(k: String) -> void:
+	var K: Dictionary = Data.SKILLS[k]
 	if not Save.skill_unlocked(k):
-		lab_info.text = "%s: %s\nUnlock: %s" % [Data.SKILLS[k].name, Data.SKILLS[k].desc, Data.goal_line(Data.SKILL_GOALS[k])]
+		lab_detail.text = "%s %s: %s\n🔒 Unlock: %s" % [K.icon, K.name, K.desc, Data.goal_line(Data.SKILL_GOALS[k])]
 		return
 	if k in lab_pick:
 		lab_pick.erase(k)
@@ -3945,12 +4631,63 @@ func _lab_skill(k: String) -> void:
 	else:
 		lab_pick.pop_front()
 		lab_pick.append(k)
-	_refresh_lab()
-	lab_info.text = "%s: %s\n%s" % [Data.SKILLS[k].name, Data.SKILLS[k].desc, lab_info.text.split("\n")[0]]
+	_save_lab()
+	_refresh_edit()
+	lab_detail.text = "%s %s: %s" % [K.icon, K.name, K.desc]
 
-func _lab_artifact(k: String) -> void:
-	lab_art = k
-	_refresh_lab()
+func _refresh_collect() -> void:
+	for c in lab_collect.get_children():
+		c.queue_free()
+	lab_collect.add_child(UIS.label("Celestial Feathers", 22, UIS.GOLD, true))
+	var fr := GridContainer.new()
+	fr.columns = 5
+	fr.add_theme_constant_override("h_separation", 8)
+	var icons := {"forest": "🌍", "wind": "🏃", "hunter": "🐛", "champion": "⚔️", "collector": "🏆"}
+	for k in Data.FEATHERS:
+		var have := Save.feather_have(k)
+		var p := UIS.panel(Color(0.1, 0.18, 0.12, 0.9) if have else Color(0, 0, 0, 0.25), 14, 8)
+		p.custom_minimum_size = Vector2(112, 120)
+		var v := UIS.vbox(2)
+		p.add_child(v)
+		var il := UIS.label(icons[k] if have else "🪶", 30)
+		il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		if not have:
+			il.modulate = Color(1, 1, 1, 0.35)
+		v.add_child(il)
+		var nl := UIS.label(Data.FEATHERS[k].name, 12, UIS.GOLD if have else UIS.TEXT)
+		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(nl)
+		if not have:
+			var gl := UIS.label(Data.FEATHERS[k].goal, 10, UIS.MUTED)
+			gl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			v.add_child(gl)
+		fr.add_child(p)
+	lab_collect.add_child(fr)
+	var e := Save.egg()
+	var eg := "🥚  Gryff has hatched!" if Save.stat("hatched") > 0 else ("🥚  The Golden Egg is ready to hatch! Open Artifacts." if Save.can_hatch() else ("🥚  The Golden Egg: play %d more games to hatch it." % (Data.EGG_GAMES - int(e.games)) if e.since else "🥚  Collect all 5 feathers to find the Golden Egg."))
+	lab_collect.add_child(UIS.label(eg, 16))
+	lab_collect.add_child(UIS.label("Stars", 22, UIS.GOLD, true))
+	lab_collect.add_child(UIS.label("⭐ beat the boss   ⭐ never lose a life   ⭐ under 20 minutes   (total %d)" % Save.total_stars(), 13, UIS.MUTED))
+	var g := GridContainer.new()
+	g.columns = 6
+	g.add_theme_constant_override("h_separation", 10)
+	g.add_theme_constant_override("v_separation", 4)
+	g.add_child(UIS.label("", 13))
+	for w in Data.WORLDS:
+		g.add_child(UIS.heading(w.name, UIS.MUTED, 12))
+	for sp in Data.ORDER:
+		if not Save.is_unlocked(sp):
+			continue
+		g.add_child(UIS.label(Data.SPECIES[sp].name.split(" the ")[0], 13))
+		for w in Data.WORLDS:
+			var st := Save.world_stars(sp, w.key)
+			var line := ""
+			for b2 in st:
+				line += "⭐" if b2 else "☆"
+			g.add_child(UIS.label(line, 13))
+	lab_collect.add_child(g)
 
 func _art_button(k: String, on: bool) -> Button:
 	var A: Dictionary = Data.ARTIFACTS[k]
@@ -3969,7 +4706,9 @@ func _art_button(k: String, on: bool) -> Button:
 
 # ---- Bag: chests to open, artifacts to level up with dust
 func _build_bag() -> void:
-	var v := _panel("bag", 1180, 680)
+	var v := _panel("bag", 1180, 630)
+	panels.bag.offset_top += 32
+	panels.bag.offset_bottom += 32
 	var t := _label("Bag", 30, Color(1, 0.84, 0.28))
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
@@ -4106,7 +4845,7 @@ func _buy_art(k: String) -> void:
 # ---- pause
 func _build_pause() -> void:
 	var v := _panel("pause", 460, 330)
-	var t := _label("Paused", 34, Color(1, 0.84, 0.28))
+	var t := UIS.label("Paused", 34, UIS.GOLD, true)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
 	var b1 := _button("Keep playing", 24)
@@ -4130,7 +4869,7 @@ func _replay(from_level: int) -> Dictionary:
 # ---- results
 func _build_end() -> void:
 	var v := _panel("end", 620, 420)
-	end_title = _label("", 38, Color(1, 0.84, 0.28))
+	end_title = UIS.label("", 38, UIS.GOLD, true)
 	end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(end_title)
 	end_body = _label("", 19)
@@ -4217,18 +4956,20 @@ func _hud() -> void:
 	bar_hp.value = hp / max_hp * 100.0
 	if mode == "hunt":
 		lbl_level.text = "Level %d" % hunt.level
-		lbl_sub.text = "%d points  -  %ds left" % [hunt.score, ceili(hunt.time)]
+		radar.visible = false
+		lbl_sub.text = "%d points  ·  %ds left" % [hunt.score, ceili(hunt.time)]
 		lbl_sub.add_theme_color_override("font_color", Color(1, 0.45, 0.4) if hunt.time < 10.0 else Color(0.85, 0.95, 0.85))
 		bar_xp.visible = false
 		lbl_lives.visible = false
 		bar_hp.visible = false
 		return
-	lbl_level.text = "Level %d" % (lvl + 1)
+	radar.visible = mode == "world"
+	lbl_level.text = "%s Level %d" % [WORLD_LOOK.get(W.key, WORLD_LOOK.forest)[0], lvl + 1]
 	var lo := LEVELS[lvl] if lvl > 0 else 0.6
 	var hi := LEVELS[mini(lvl + 1, MAXLVL - 1)]
 	bar_xp.value = 100.0 if lvl >= MAXLVL - 1 else clampf((psize - lo) / maxf(0.0001, hi - lo), 0.0, 1.0) * 100.0
-	lbl_sub.text = "%s  -  size %.1f%s" % [W.name, psize, "  -  TITAN MODE" if titan() else ""]
-	lbl_lives.text = "Lives: %d" % lives
+	lbl_sub.text = "%s  ·  SIZE %.1f%s" % [TITLES[mini(11, lvl * 12 / MAXLVL)].to_upper(), psize, "  ·  TITAN MODE" if titan() else ""]
+	lbl_lives.text = "❤️".repeat(maxi(0, lives))
 
 # =====================================================================
 # Graphics quality
@@ -4242,6 +4983,8 @@ func apply_quality() -> void:
 	sun.shadow_enabled = q == 0
 	nature.set_shadows(q == 0)
 	nature.set_vis_mul([1.0, 0.9, 0.65][q])
+	if grass:
+		grass.set_count(roundi(grass_n * [1.0, 0.7, 0.45][q]))
 	RenderingServer.directional_shadow_atlas_set_size(2048, true)
 	if player:
 		player.blob.visible = q >= 1
@@ -4283,6 +5026,23 @@ func _save_settings() -> void:
 # =====================================================================
 # Touch joystick (left half of the screen)
 func _input(e: InputEvent) -> void:
+	if state == "menu":
+		# home and Lab: drag the creature to spin it, tap it to say hi
+		if (e is InputEventScreenTouch or (e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT)):
+			var vw0 := get_viewport().get_visible_rect().size
+			var over: bool = e.position.x > vw0.x * 0.42 and e.position.x < vw0.x * 0.9 and e.position.y > 80 and e.position.y < vw0.y * 0.62 and (panels.home.visible or panels.edit.visible or panels.creatures.visible)
+			if e.pressed and over:
+				dragging = true
+				drag_moved = 0.0
+			elif not e.pressed and dragging:
+				dragging = false
+				if drag_moved < 12.0:
+					player.act("happy" if randf() < 0.6 else "react")
+					Sfx.play("eat", -4.0)
+		elif dragging and (e is InputEventScreenDrag or e is InputEventMouseMotion):
+			player.rotation.y += e.relative.x * 0.012
+			drag_moved += absf(e.relative.x) + absf(e.relative.y)
+		return
 	if state != "play":
 		return
 	var vw := get_viewport().get_visible_rect().size
@@ -4411,8 +5171,7 @@ func _autotest() -> void:
 	_show_home()
 	await get_tree().create_timer(2.0).timeout
 	await shot.call("home")
-	_refresh_creatures()
-	_show("creatures")
+	_open_lab_tab("creatures")
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("creatures")
 	test_tools = true
@@ -4429,7 +5188,9 @@ func _autotest() -> void:
 	_show_home()
 	await get_tree().create_timer(1.0).timeout
 	await shot.call("home2")
-	_open_lab()
+	_open_lab_tab("edit")
+	lab_sub = "skills"
+	_refresh_edit()
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("lab")
 	_open_bag()
@@ -4455,6 +5216,24 @@ func _autotest() -> void:
 	swarm_t = 0.0
 	await get_tree().create_timer(5.0).timeout
 	await shot.call("titan")
+	pending_cards = 3
+	open_cards()
+	await get_tree().create_timer(0.4).timeout
+	await shot.call("cards")
+	pick_card(0)
+	pw["fire"] = 3
+	render_pw()
+	for i in 30:
+		player.position += Vector3(0.25, 0, 0.1) * psize
+		await get_tree().process_frame
+	await get_tree().create_timer(0.3).timeout
+	await shot.call("fire")
+	state = "paused"
+	_show("pause")
+	await get_tree().create_timer(0.3).timeout
+	await shot.call("pause")
+	_show("")
+	state = "play"
 	start_game(MAXLVL)
 	await get_tree().create_timer(9.0).timeout
 	await shot.call("boss")

@@ -200,11 +200,31 @@ func loadout(sp: String) -> Dictionary:
 	var art: String = L.get("artifact", "")
 	if art != "" and not owns(art):
 		art = ""
-	return {"skills": sk.slice(0, 3), "artifact": art}
+	return {"skills": sk.slice(0, 3), "artifact": art, "colors": L.get("colors", {}), "nick": L.get("nick", "")}
 
 func set_loadout(sp: String, skills: Array, art: String) -> void:
-	p.loadout[sp] = {"skills": skills.slice(0, 3), "artifact": art}
+	var L: Dictionary = p.loadout.get(sp, {})
+	L.skills = skills.slice(0, 3)
+	L.artifact = art
+	p.loadout[sp] = L
 	save()
+
+func set_colors(sp: String, cols: Dictionary) -> void:
+	var L: Dictionary = p.loadout.get(sp, {})
+	L.colors = cols
+	p.loadout[sp] = L
+	save()
+
+func set_nick(sp: String, nick: String) -> void:
+	var L: Dictionary = p.loadout.get(sp, {})
+	L.nick = nick.strip_edges().substr(0, 18)
+	p.loadout[sp] = L
+	save()
+
+## The name shown in game: the nickname if there is one.
+func display_name(sp: String) -> String:
+	var n: String = p.loadout.get(sp, {}).get("nick", "")
+	return n if n != "" else Data.SPECIES[sp].name
 
 # ---------------------------------------------------------------- artifacts, chests and dust
 func owns(k: String) -> bool:
