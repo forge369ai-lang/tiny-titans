@@ -6,6 +6,7 @@ class_name Nature
 extends Node3D
 
 var obstacles: Array = []   # Vector3(x, z, radius)
+var canopies: Array = []     # Vector4(x, z, half width, top height): the camera keeps out of these
 var _groups: Array = []      # [MultiMeshInstance3D, base visibility distance]
 var vis_mul := 1.0
 
@@ -37,7 +38,7 @@ const FOREST := [
 # giant trees and boulders just past the edge, so the world never ends in empty space
 const EDGE := [["tall_pine", 60.0, 110.0, true], ["round_oak", 55.0, 95.0, true], ["boulder", 18.0, 40.0, false], ["twisted_old_tree", 50.0, 90.0, true]]
 
-func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/nature/forest/", defs: Array = FOREST, density := 1.0) -> void:
+func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/nature/forest/", defs: Array = FOREST, density := 1.0, edge_defs: Array = EDGE) -> void:
 	var R := terrain.radius
 	var info := {}
 	for d in defs:
@@ -73,6 +74,8 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 					buckets[key] = []
 				buckets[key].append(t)
 				placed += 1
+				if s * bb.size.y > 2.0:
+					canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * s * 0.5, t.origin.y + bb.size.y * s))
 				if d[4]:
 					var w := maxf(bb.size.x, bb.size.z) * s
 					obstacles.append(Vector3(x, z, w * (0.16 if d[5] and d[0] != "pointy_rock" else 0.42)))
@@ -83,7 +86,7 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 	# the giant edge ring
 	var edge_x: Array = []
 	for i in 70:
-		var e: Array = EDGE[i % EDGE.size()]
+		var e: Array = edge_defs[i % edge_defs.size()]
 		if not info.has(e[0]):
 			info[e[0]] = _load(dir + e[0] + ".glb")
 		var I: Dictionary = info[e[0]]
@@ -103,7 +106,7 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 	for nm in by_name:
 		_add(info[nm].parts, by_name[nm], 0.0, true)
 
-static var _mat: Material
+static var _mats := {}
 
 func _load(path: String) -> Dictionary:
 	# baked version: one mesh, one material, with levels of detail (made by tools/bake_nature.gd)
@@ -111,9 +114,13 @@ func _load(path: String) -> Dictionary:
 	var mesh: Mesh
 	if ResourceLoader.exists(baked):
 		mesh = load(baked)
-		if _mat == null:
-			_mat = mesh.surface_get_material(0)
-		mesh.surface_set_material(0, _mat)
+		var m: BaseMaterial3D = mesh.surface_get_material(0)
+		if m:
+			# every pack shares one palette texture, so one material serves them all (glowing ones keep their own)
+			var key := "%s|%s" % [m.emission_enabled, m.emission]
+			if not _mats.has(key):
+				_mats[key] = m
+			mesh.surface_set_material(0, _mats[key])
 	else:
 		var root := ModelUtil.instance(path)
 		mesh = ModelUtil.merged_mesh(root)

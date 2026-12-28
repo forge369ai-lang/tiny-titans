@@ -104,11 +104,9 @@ static func merged_mesh(root: Node3D) -> Mesh:
 			st.append_from(m, si, p[1])
 	var out := st.commit()
 	if mat is BaseMaterial3D:
-		var key: Variant = mat.albedo_texture
+		var key := "%s|%s|%s" % [mat.albedo_texture, mat.emission_enabled, mat.emission]
 		if not _shared_mats.has(key):
-			var sm: BaseMaterial3D = mat.duplicate()
-			sm.cull_mode = BaseMaterial3D.CULL_BACK if false else sm.cull_mode
-			_shared_mats[key] = sm
+			_shared_mats[key] = mat.duplicate()
 		mat = _shared_mats[key]
 	if out.get_surface_count() > 0:
 		out.surface_set_material(0, mat)

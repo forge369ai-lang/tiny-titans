@@ -23,7 +23,7 @@ func height(x: float, z: float) -> float:
 		h += noise.get_noise_2d(x * 2.3 + 50.0, z * 2.3) * minf(1.0, (d - radius) / 60.0) * 18.0
 	return h
 
-func build(tex: Texture2D) -> void:
+func build(tex: Texture2D, tint := Color(0.62, 0.72, 0.52)) -> void:
 	var size := (radius + 170.0) * 2.0
 	var segs := 200
 	var st := SurfaceTool.new()
@@ -52,7 +52,7 @@ func build(tex: Texture2D) -> void:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_texture = tex
 	mat.vertex_color_use_as_albedo = true
-	mat.albedo_color = Color(0.62, 0.72, 0.52)
+	mat.albedo_color = tint
 	mat.roughness = 0.95
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	material_override = mat

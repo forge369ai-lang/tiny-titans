@@ -1,5 +1,5 @@
-## Tiny Titans: Forest test build.
-## One world, Pip, prey and swarms, XP orbs, Titan Mode cards and Loki as the boss.
+## Tiny Titans: the open world. Grow from a hatchling to a Titan, then beat the world's boss.
+## One scene per world: picking a world saves the choice and reloads the scene with that world's look.
 extends Node3D
 
 const MAXLVL := 80
@@ -11,9 +11,11 @@ const BODY := 1.9   # creature length per unit of size (same as the web game)
 var LEVELS: Array[float] = []
 
 # ---------- scene ----------
+var W: Dictionary        # the world being played (from Data.WORLDS or Data.MAIN_STAGES)
+var look: Dictionary
 var terrain: Terrain
 var nature: Nature
-var player: Actor
+var player: Creature
 var cam: Camera3D
 var sun: DirectionalLight3D
 var env: Environment
@@ -25,6 +27,7 @@ var psize := 0.6
 var lvl := 0
 var hp := 100.0
 var max_hp := 100.0
+var lives := 3
 var vel_y := 0.0
 var on_ground := true
 var jumps := 0
@@ -39,6 +42,7 @@ var bo := {}      # boosts: speed, hp, magnet, power, jump
 var swarm_t := 3.0
 var titan_said := false
 var eaten := 0
+var start_level := 1
 
 # orbs
 var orbs: Array = []           # [pos: Vector3, val: float, pull: bool, sp: float, t: float]
@@ -55,13 +59,10 @@ var shots: Array = []          # [node, target, dmg, life]
 
 # boss
 var boss: Mob = null
-var boss_state := ""
-var boss_t := 0.0
-var boss_charge_t := 6.0
-var boss_target := Vector3.ZERO
-var boss_dizzy := 0.0
-var boss_ring: MeshInstance3D
-var boss_start_t := 0.0
+var boss_len := 30.0
+var boss_dead := false
+var boss_warn: MeshInstance3D
+var blades: Array = []         # [ring node, at, R, t]
 
 # input
 var joy_index := -1
@@ -72,22 +73,24 @@ var want_bite := false
 
 # ui
 var ui: CanvasLayer
+var uroot: Control
 var hud: Control
 var lbl_level: Label
 var lbl_sub: Label
+var lbl_name: Label
 var bar_hp: ProgressBar
 var bar_xp: ProgressBar
 var lbl_fps: Label
 var lbl_say: Label
+var lbl_lives: Label
 var say_t := 0.0
-var menu_panel: Control
-var cards_panel: Control
+var panels := {}               # name -> Control (only one shows at a time)
 var cards_row: HBoxContainer
 var cards_title: Label
-var end_panel: Control
 var end_title: Label
 var end_body: Label
 var boss_panel: Control
+var boss_name_lbl: Label
 var boss_bar: ProgressBar
 var pw_bar: Label
 var joy_base: Panel
@@ -97,6 +100,13 @@ var btn_bite: Button
 var card_opts: Array = []
 var lbl_stats: Label
 var btn_quality: Button
+var home_name: Label
+var home_blurb: Label
+var world_list: VBoxContainer
+var crit_grid: GridContainer
+var skin_row: HBoxContainer
+var crit_info: Label
+var pick_sp := ""
 
 # graphics quality: 0 high, 1 medium, 2 low. "auto" starts on medium and steps down if the phone struggles
 var quality_mode := "auto"
@@ -105,6 +115,7 @@ var fps_acc := 0.0
 var fps_n := 0
 var fps_wait := 4.0
 var show_stats := false
+var test_tools := false
 
 # reuse creatures instead of building new ones (building them causes hitches)
 var mob_pool := {}
@@ -112,6 +123,7 @@ var _ring_mesh: TorusMesh
 var _burst_mesh: SphereMesh
 var _venom_mesh: SphereMesh
 var _burst_mats := {}
+var _thumbs := {}
 
 const CARDS := {
 	"spikes": {"pw": true, "icon": "SPIKES", "name": "Spike Orbit", "max": 5},
@@ -154,29 +166,45 @@ func _ready() -> void:
 	LEVELS[MAXLVL - 1] = MAXSIZE
 	Engine.max_fps = 60
 	_load_settings()
+	var pend: Dictionary = Save.pending
+	Save.pending = {}
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("world="):
+			pend = {"world": a.substr(6)} if a.substr(6) != "throne" else {"mode": "throne", "stage": 3}
+	if pend.get("mode", "") == "throne":
+		W = Data.MAIN_STAGES[clampi(int(pend.get("stage", 1)) - 1, 0, 2)]
+	else:
+		W = Data.world(pend.get("world", "forest"))
+	look = Data.LOOKS.get(W.get("look", W.key), Data.LOOKS.forest)
 	_build_world()
 	_build_ui()
 	apply_quality()
-	_show_menu()
 	if "--autotest" in OS.get_cmdline_user_args():
 		_autotest()
+		return
+	if pend.has("mode") and not "--autotest" in OS.get_cmdline_user_args():
+		start_game(int(pend.get("start_level", 1)))
+	elif not Save.has_starter():
+		_show("starter")
+	else:
+		_show_home()
 
 func _build_world() -> void:
 	var we := WorldEnvironment.new()
 	env = Environment.new()
 	var sky := Sky.new()
 	var skym := PanoramaSkyMaterial.new()
-	skym.panorama = load("res://assets/textures/sky.png")
+	skym.panorama = load(look.sky)
 	sky.sky_material = skym
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = look.amb
 	env.tonemap_exposure = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.72, 0.84, 0.95)
+	env.fog_light_color = look.fog
 	env.fog_depth_begin = 60.0
 	env.fog_depth_end = 220.0
 	env.fog_sky_affect = 0.0
@@ -185,12 +213,11 @@ func _build_world() -> void:
 
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.light_energy = 1.05
-	sun.light_color = Color(1.0, 0.96, 0.88)
+	sun.light_energy = look.sun_e
+	sun.light_color = look.sun
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.shadow_blur = 1.5
-	sun.directional_shadow_max_distance = 50.0
 	add_child(sun)
 
 	_ring_mesh = TorusMesh.new()
@@ -213,18 +240,21 @@ func _build_world() -> void:
 	vm.emission_enabled = true
 	vm.emission = Color(0.4, 0.9, 0.2)
 	_venom_mesh.material = vm
+
 	terrain = Terrain.new(WORLD_R)
-	terrain.build(load("res://assets/textures/forest_grass.png"))
+	terrain.build(load(look.ground), look.tint)
 	add_child(terrain)
 	nature = Nature.new()
 	add_child(nature)
 	var r2 := RandomNumberGenerator.new()
 	r2.seed = 42
-	nature.scatter(terrain, r2)
+	var pack_key: String = "amazon" if W.key == "throne" else W.key
+	if pack_key == "forest":
+		nature.scatter(terrain, r2)
+	else:
+		nature.scatter(terrain, r2, "res://assets/nature/%s/" % pack_key, Data.PACKS[pack_key], 1.0, Data.EDGES[pack_key])
 
-	player = Actor.new()
-	add_child(player)
-	player.setup_model("res://assets/creatures/pip/pip.glb", ["idle", "move"], 0.3)
+	_make_player()
 
 	cam = Camera3D.new()
 	cam.fov = 55.0
@@ -265,9 +295,37 @@ func _build_world() -> void:
 	orb_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(orb_mmi)
 
+	# red warning ring under the boss's next attack
+	boss_warn = MeshInstance3D.new()
+	boss_warn.mesh = _ring_mesh
+	var wm := StandardMaterial3D.new()
+	wm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wm.albedo_color = Color(1, 0.23, 0.16, 0.0)
+	boss_warn.material_override = wm
+	boss_warn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(boss_warn)
+
+func _make_player() -> void:
+	var at := Vector3.ZERO
+	var yaw := 0.0
+	if player:
+		at = player.position
+		yaw = player.heading
+		player.queue_free()
+	player = Creature.new()
+	add_child(player)
+	player.build(Save.active_species(), Save.active_skin())
+	player.position = at
+	player.heading = yaw
+	player.rotation.y = yaw
+	player.set_game_size(psize)
+	player.blob.visible = q_level >= 1
+
 # =====================================================================
 # Starting and levels
-func start_game(start_level := 1) -> void:
+func start_game(from_level := 1) -> void:
+	start_level = from_level
 	for m in mobs.duplicate():
 		drop_mob(m)
 	mobs.clear()
@@ -275,10 +333,7 @@ func start_game(start_level := 1) -> void:
 	for s in shots:
 		s[0].queue_free()
 	shots.clear()
-	if boss:
-		mobs.erase(boss)
-		boss.queue_free()
-		boss = null
+	_clear_boss()
 	if spikes_node:
 		spikes_node.queue_free()
 		spikes_node = null
@@ -289,29 +344,39 @@ func start_game(start_level := 1) -> void:
 	eaten = 0
 	time_played = 0.0
 	swarm_t = 3.0
+	lives = 3
+	boss_dead = false
 	boss_panel.visible = false
-	lvl = start_level - 1
+	lvl = from_level - 1
 	psize = LEVELS[lvl] if lvl > 0 else 0.6
-	if start_level > 1:
+	if W.get("main", false):
+		lvl = MAXLVL - 1
+		psize = MAXSIZE
+	if lvl > 0:
 		# skipping ahead: hand out a random build for the levels skipped in Titan Mode
-		var picks := maxi(0, start_level - 30)
+		var picks := maxi(0, lvl + 1 - 30) if not W.get("main", false) else 10
 		for i in picks:
 			var o := card_options(1)
 			if o.size() > 0:
 				apply_card(o[0][0])
 	player.position = Vector3(0, terrain.height(0, 0), 0)
+	player.dead = false
 	vel_y = 0.0
 	cam_yaw = 0.0
 	apply_size()
 	hp = max_hp
 	state = "play"
-	menu_panel.visible = false
-	end_panel.visible = false
+	_show("")
 	hud.visible = true
 	render_pw()
-	if start_level >= MAXLVL:
-		get_tree().create_timer(1.5).timeout.connect(start_boss)
-	say("Eat the small bugs to grow! Bite the bigger ones." if start_level == 1 else "Level %d!" % start_level, 3.0)
+	if lvl >= MAXLVL - 1:
+		get_tree().create_timer(2.5).timeout.connect(start_boss)
+	if W.get("main", false):
+		say("The %s awaits. Good luck!" % W.boss_name, 2.5)
+	elif from_level == 1:
+		say("Eat the small bugs to grow! Bite the bigger ones." if W.key == "forest" else "%s: grow to level 80 to face %s!" % [W.name, W.boss_name], 3.0)
+	else:
+		say("Level %d!" % from_level, 2.0)
 
 func titan() -> bool:
 	return lvl + 1 >= 30
@@ -320,7 +385,7 @@ func cam_zoom() -> float:
 	return 1.45 + minf(0.75, maxf(0.0, lvl - 15) * 0.012)
 
 func apply_size() -> void:
-	player.set_size(psize * BODY)
+	player.set_game_size(psize)
 	var om := max_hp
 	max_hp = 100.0 * (1.0 + 0.15 * bo.get("hp", 0))
 	hp = minf(max_hp, hp + (max_hp - om))
@@ -339,6 +404,12 @@ func grow(gain: float) -> void:
 	apply_size()
 	if lvl > before:
 		ring(player.position, Color(1, 0.85, 0.3), psize * 2.5)
+		var fresh := Save.record_stat("world", lvl + 1)
+		if fresh.size() > 0:
+			var names: Array = []
+			for sp in fresh:
+				names.append(Data.SPECIES[sp].name)
+			get_tree().create_timer(2.0).timeout.connect(func(): if state == "play": say("Unlocked: %s!" % ", ".join(names), 2.6))
 		if lvl + 1 >= 30 and lvl + 1 < MAXLVL:
 			pending_cards += lvl - maxi(before, 28)
 		if lvl == MAXLVL - 1 and boss == null:
@@ -346,6 +417,7 @@ func grow(gain: float) -> void:
 			get_tree().create_timer(3.0).timeout.connect(start_boss)
 		elif not titan():
 			say("Level %d!" % (lvl + 1), 1.2)
+			player.act("happy")
 
 # =====================================================================
 func _process(dt: float) -> void:
@@ -376,6 +448,10 @@ func _process(dt: float) -> void:
 			lbl_say.visible = false
 	if state == "play":
 		_tick_play(dt)
+	elif state != "cards":
+		player.anim_tick(dt, false)
+		if boss and state == "win":
+			boss.anim_tick(dt, false)
 	_update_camera(dt)
 	want_jump = false
 	want_bite = false
@@ -426,7 +502,7 @@ func _tick_play(dt: float) -> void:
 		jumps = 0
 	player.anim_tick(dt, moving)
 	if player.blob.visible:
-		player.blob.position.y = (gy - player.position.y) / player.scale.y + 0.02 * player.base_len
+		player.blob.position.y = (gy - player.position.y) / player.scale.y + 0.01 * player.base_len
 	# ---- bite ----
 	bite_cd -= dt
 	inv -= dt
@@ -446,8 +522,9 @@ func _tick_play(dt: float) -> void:
 	if titan():
 		if not titan_said:
 			titan_said = true
-			say("TITAN MODE! Pick a new power every level. Collect the glowing orbs to grow!", 3.5)
-			var reg: Array = mobs.filter(func(m): return not m.swarm)
+			if not W.get("main", false):
+				say("TITAN MODE! Pick a new power every level. Collect the glowing orbs to grow!", 3.5)
+			var reg: Array = mobs.filter(func(m): return not m.swarm and not m.is_boss)
 			reg.sort_custom(func(a, b): return a.position.distance_to(player.position) > b.position.distance_to(player.position))
 			for i in maxi(0, reg.size() - 12):
 				drop_mob(reg[i])
@@ -458,8 +535,9 @@ func _tick_play(dt: float) -> void:
 	_mobs_tick(dt)
 	if boss:
 		_boss_tick(dt)
+	_blades_tick(dt)
 	if hp <= 0.0:
-		_end(false)
+		_die()
 	_hud()
 
 func _collide_player() -> void:
@@ -486,25 +564,52 @@ func _update_camera(dt: float) -> void:
 	var dist := (3.0 + s * 2.6) * z
 	var h := (1.3 + s * 1.7) * z
 	var focus := player.position + Vector3(0, s * 0.6, 0)
-	if boss and boss.alive:
-		focus = focus.lerp(boss.position + Vector3(0, boss.size * 0.3, 0), 0.3)
-		dist *= 1.1
+	if boss and boss.alive and state == "play":
+		focus = focus.lerp(boss.position + Vector3(0, boss_len * 0.2, 0), 0.3)
+		dist *= 1.15
 	var back := Vector3(sin(cam_yaw), 0, cos(cam_yaw))
 	var target := focus - back * dist + Vector3(0, h, 0)
+	if state == "menu":
+		# the home screen: a slow turn around your creature, framed on the right of the screen
+		var a := Time.get_ticks_msec() * 0.00012
+		var f := player.footprint()
+		var side := Vector3(cos(a), 0, -sin(a)) * f * 0.75
+		focus = player.position + Vector3(0, f * 0.3, 0) - side
+		target = player.position + Vector3(sin(a) * f * 2.6, f * 0.9, cos(a) * f * 2.6) - side
+		cam.global_position = target
+		cam.look_at(focus, Vector3.UP)
+		cam.far = 300.0
+		return
+	target = _keep_out_of_trees(focus, target)
 	var gmin := terrain.height(target.x, target.z) + 1.0
 	target.y = maxf(target.y, gmin)
-	if state == "menu":
-		var a := Time.get_ticks_msec() * 0.00008
-		target = Vector3(sin(a) * 9.0, 4.0, cos(a) * 9.0) + player.position
-		focus = player.position + Vector3(0, 0.6, 0)
-		cam.global_position = target
-	else:
-		cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
+	cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
 	cam.look_at(focus, Vector3.UP)
 	cam.far = 260.0 + s * 26.0
 	env.fog_depth_begin = (40.0 + s * 4.0) * z
 	env.fog_depth_end = (170.0 + s * 12.0) * z
 	sun.directional_shadow_max_distance = 30.0 + s * 9.0
+
+## Slide the camera in front of any tree, rock or mushroom it would otherwise sit inside.
+func _keep_out_of_trees(focus: Vector3, target: Vector3) -> Vector3:
+	var t := 1.0
+	var span := target - focus
+	for c in nature.canopies:
+		var dx: float = target.x - c.x
+		var dz: float = target.z - c.y
+		if dx * dx + dz * dz > (c.z + 2.0) * (c.z + 2.0) * 4.0:
+			continue
+		# walk along the line from the creature to the camera and stop before the first canopy
+		for k in range(10, 0, -1):
+			var f := k / 10.0
+			if f >= t:
+				continue
+			var p := focus + span * f
+			var ex: float = p.x - c.x
+			var ez: float = p.z - c.y
+			if ex * ex + ez * ez < c.z * c.z and p.y < c.w:
+				t = maxf(0.25, f - 0.1)
+	return focus + span * t
 
 # =====================================================================
 # Wild creatures
@@ -517,7 +622,7 @@ func spawn_mob(kind: String, size: float, pos: Vector3, swarm := false) -> Mob:
 		add_child(m)
 		m.setup_model("res://assets/bugs/%s.glb" % kind, ["idle", "move", "fly"])
 	m.reset()
-	m.blob.visible = q_level >= 2
+	m.blob.visible = q_level >= 1
 	m.kind = kind
 	m.swarm = swarm
 	m.fly = kind == "fly"
@@ -641,6 +746,24 @@ func hurt_player(frac: float) -> void:
 	inv = 0.35
 	player.act("hurt")
 
+## Out of health: lose a life and come back, or the run ends.
+func _die() -> void:
+	if lives > 1:
+		lives -= 1
+		hp = max_hp
+		inv = 3.0
+		if boss and boss.alive:
+			var a := cam_yaw
+			player.position = boss.position - Vector3(sin(a), 0, cos(a)) * boss_len * 1.25
+			player.position.y = terrain.height(player.position.x, player.position.z)
+			say("%s got you! %d %s left" % [W.boss_name, lives, "lives" if lives > 1 else "life"], 2.4)
+		else:
+			say("Ouch! %d %s left" % [lives, "lives" if lives > 1 else "life"], 2.4)
+		ring(player.position, Color.WHITE, 3.0 + psize * 2.0)
+		return
+	lives = 0
+	_end(false)
+
 # =====================================================================
 # Titan Mode: swarms, orbs, powers, cards
 func _swarm_tick(dt: float) -> void:
@@ -649,7 +772,7 @@ func _swarm_tick(dt: float) -> void:
 	for m in mobs:
 		if m.swarm:
 			cur += 1
-	var cap := 36
+	var cap := 36 if q_level < 2 else 26
 	if swarm_t > 0.0 or cur >= cap:
 		return
 	var L := lvl + 1
@@ -703,7 +826,7 @@ func _orbs_tick(dt: float) -> void:
 		var big: bool = orbs[i][1] > s * 0.004
 		var sc := s * (0.55 if big else 0.38)
 		orb_mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, orbs[i][4] * 2.0).scaled(Vector3.ONE * sc), orbs[i][0]))
-	if got > 0.0:
+	if got > 0.0 and not W.get("main", false):
 		grow(got)
 
 func card_options(n: int) -> Array:
@@ -760,7 +883,7 @@ func open_cards() -> void:
 		b.add_theme_stylebox_override("pressed", _box(Color(0.2, 0.3, 0.2, 0.97), col, 5, 20))
 		b.pressed.connect(pick_card.bind(i))
 		cards_row.add_child(b)
-	cards_panel.visible = true
+	_show("cards")
 
 func pick_card(i: int) -> void:
 	if state != "cards" or i >= card_opts.size():
@@ -768,7 +891,8 @@ func pick_card(i: int) -> void:
 	var k: String = card_opts[i][0]
 	apply_card(k)
 	render_pw()
-	cards_panel.visible = false
+	_show("")
+	hud.visible = true
 	pending_cards = maxi(0, pending_cards - 1)
 	state = "play"
 	say("%s!" % CARDS[k].name, 1.2)
@@ -781,9 +905,6 @@ func render_pw() -> void:
 	for k in bo:
 		parts.append("%s %d" % [CARDS[k].icon, bo[k]])
 	pw_bar.text = "  ".join(parts)
-
-func _live_targets() -> Array:
-	return mobs.filter(func(m): return m.alive)
 
 func _nearest(from: Vector3, r: float, skip: Array) -> Mob:
 	var best: Mob = null
@@ -854,15 +975,15 @@ func _powers(dt: float) -> void:
 				if t == null:
 					break
 				hit_list.append(t)
-				var tp: Vector3 = t.position + Vector3(0, t.size * 0.5, 0)
+				var th: float = boss_len * 0.3 if t == boss else t.size
+				var tp: Vector3 = t.position + Vector3(0, th * 0.5, 0)
 				for j in range(1, 4):
 					var q := from.lerp(tp, j / 4.0)
-					if j < 4:
-						q += Vector3(rng.randf_range(-0.4, 0.4), rng.randf_range(-0.3, 0.3), rng.randf_range(-0.4, 0.4)) * s
+					q += Vector3(rng.randf_range(-0.4, 0.4), rng.randf_range(-0.3, 0.3), rng.randf_range(-0.4, 0.4)) * s
 					pts.append(q)
 				pts.append(tp)
 				hit_mob(t, B * (0.55 + 0.1 * pw.bolt))
-				if t != boss:
+				if t != boss and is_instance_valid(t):
 					t.stun = maxf(t.stun, 0.4)
 				from = tp
 			if pts.size() > 1:
@@ -911,7 +1032,8 @@ func _powers(dt: float) -> void:
 			else:
 				sh[3] = 0.0
 		if sh[3] > 0.0:
-			var to: Vector3 = (t.position + Vector3(0, t.size * 0.4, 0)) - sh[0].global_position
+			var hy: float = boss_len * 0.3 if t == boss else t.size
+			var to: Vector3 = (t.position + Vector3(0, hy * 0.4, 0)) - sh[0].global_position
 			var step := (14.0 + 6.0 * sqrt(s)) * sqrt(s) * dt * 2.0
 			if to.length() < t.radius + 0.3 * s or to.length() < step:
 				hit_mob(t, sh[2])
@@ -926,137 +1048,295 @@ func _powers(dt: float) -> void:
 	shots = keep
 
 # =====================================================================
-# Boss: Loki
+# Bosses: the same moves as the web game (bite up close, a bark shockwave you jump over,
+# a charge from phase 2 that leaves them dizzy), plus the Mantis King's own moves.
 func start_boss() -> void:
 	if boss or state != "play":
 		return
 	for m in mobs.duplicate():
 		drop_mob(m)
+	orbs.clear()
 	boss = Mob.new()
 	add_child(boss)
-	boss.setup_model("res://assets/bosses/loki.glb")
-	# Loki is about one and a half times the footprint of a full-grown Titan (Pip coils up, so his footprint is about half his length)
-	var L := maxf(30.0, psize * BODY * 0.8 * 1.6)
-	boss.set_size(L)
-	boss.size = L
-	boss.radius = L * 0.32
-	boss.max_hp = dmg_base() * 48.0
+	boss.build(W.boss, W.get("skin", ""))
+	boss.is_boss = true
+	boss.kind = W.boss
+	boss.name_txt = W.boss_name
+	# the boss is about one and a half times your footprint
+	boss_len = maxf(30.0, player.footprint() * 1.6)
+	boss.set_footprint(boss_len)
+	boss.size = boss_len
+	boss.radius = boss_len * 0.32
+	boss.max_hp = dmg_base() * 48.0 * W.hp
 	boss.hp = boss.max_hp
-	# he walks in from the side so you can see him coming
 	var a := cam_yaw + PI * 0.5
-	boss.position = player.position + Vector3(sin(a), 0, cos(a)) * (L * 0.9 + psize * 2.0)
-	if Vector2(boss.position.x, boss.position.z).length() > WORLD_R - L * 0.5:
-		boss.position = player.position - Vector3(sin(a), 0, cos(a)) * (L * 0.9 + psize * 2.0)
-	boss.face_towards(player.position - boss.position, 1.0, 100.0)
-	boss.blob.visible = q_level >= 2
+	boss.position = player.position + Vector3(sin(a), 0, cos(a)) * (boss_len * 1.2)
+	if Vector2(boss.position.x, boss.position.z).length() > WORLD_R - boss_len * 0.6:
+		boss.position = player.position - Vector3(sin(a), 0, cos(a)) * (boss_len * 1.2)
 	boss.position.y = terrain.height(boss.position.x, boss.position.z)
+	boss.face_towards(player.position - boss.position, 1.0, 100.0)
+	boss.blob.visible = q_level >= 1
 	boss.speed = player_speed() * 0.8
 	mobs.append(boss)
-	boss_state = "chase"
-	boss_charge_t = 6.0
-	boss_start_t = time_played
+	boss.cd = 1.5
+	boss.bark_t = 5.0
+	boss.charge_t = 12.0
+	boss.phase = 3 if W.get("angry", false) else 1
+	boss.act("react")
+	ring(boss.position, Color(1, 0.35, 0.23), boss_len * 1.2)
+	burst(boss.position + Vector3(0, boss_len * 0.3, 0), Color.WHITE, 40, boss_len * 0.2)
+	boss_name_lbl.text = "%s  -  %s" % [W.boss_name.to_upper(), W.boss_title]
 	boss_panel.visible = true
-	boss.act("bark")
-	say("BOSS: LOKI! Dodge his charge, then hit him while he's dizzy!", 3.5)
-	boss_ring = MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.92
-	tm.outer_radius = 1.0
-	tm.rings = 48
-	var rm := StandardMaterial3D.new()
-	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rm.albedo_color = Color(1, 0.2, 0.15, 0.0)
-	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	tm.material = rm
-	boss_ring.mesh = tm
-	boss_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(boss_ring)
+	say("BOSS: %s!" % W.boss_name.to_upper(), 3.0)
+
+func _clear_boss() -> void:
+	if boss:
+		mobs.erase(boss)
+		boss.queue_free()
+		boss = null
+	for b in blades:
+		b[0].queue_free()
+	blades.clear()
+	if boss_warn:
+		(boss_warn.material_override as StandardMaterial3D).albedo_color.a = 0.0
 
 func _boss_tick(dt: float) -> void:
-	if not boss.alive:
+	var m := boss
+	if boss_dead:
+		m.anim_tick(dt, false)
 		return
-	var L := boss.size
-	var d: Vector3 = player.position - boss.position
+	var L := boss_len
+	var d: Vector3 = player.position - m.position
 	d.y = 0
 	var dist := d.length()
-	var reach := L * 0.55
-	boss_t -= dt
-	boss_charge_t -= dt
-	var rmat: StandardMaterial3D = boss_ring.mesh.material
-	rmat.albedo_color.a = maxf(0.0, rmat.albedo_color.a - dt * 0.6)
+	var frac := m.hp / m.max_hp
+	var ph := 3 if W.get("angry", false) else (3 if frac < 0.33 else 2 if frac < 0.66 else 1)
+	if ph > m.phase:
+		m.phase = ph
+		say("%s is getting mad!" % m.name_txt if ph == 2 else "%s is FURIOUS!" % m.name_txt, 1.8)
+		m.act("react")
+	var spd: float = player_speed() * (1.05 if ph == 3 else 0.92 if ph == 2 else 0.8) * float(W.spd)
+	m.cd -= dt
+	m.bark_t -= dt
+	m.charge_t -= dt
 	var v := Vector3.ZERO
-	match boss_state:
-		"chase":
-			v = d.normalized() * boss.speed
-			if dist < reach + psize and boss_t <= 0.0:
-				boss_state = "windup"
-				boss_t = 0.6
-				boss.act("attack")
-				_show_ring(boss.position + d.normalized() * reach * 0.8, L * 0.35)
-			elif boss_charge_t <= 0.0 and dist > reach:
-				boss_state = "aim"
-				boss_t = 0.9
-				boss_target = player.position
-				boss.act("bark")
-				_show_ring(boss_target, L * 0.35)
-				say("WOOF! He's going to charge. Move!", 1.0)
-		"windup":
-			if boss_t <= 0.0:
-				var at := boss.position + boss.facing * reach * 0.8
-				var pd := Vector2(player.position.x - at.x, player.position.z - at.z).length()
-				if pd < L * 0.38 and player.position.y - terrain.height(player.position.x, player.position.z) < L * 0.2:
-					hurt_player(0.14)
-				boss_state = "chase"
-				boss_t = 1.4
-		"aim":
-			boss.face_towards(boss_target - boss.position, dt, 8.0)
-			if boss_t <= 0.0:
-				boss_state = "charge"
-				boss_t = 1.3
-		"charge":
-			var to := boss_target - boss.position
-			to.y = 0
-			v = boss.facing * boss.speed * 2.6
-			if dist < boss.radius + psize * 0.6 and inv <= 0.0:
-				hurt_player(0.2)
-			if boss_t <= 0.0 or to.length() < 2.0:
-				boss_state = "dizzy"
-				boss_dizzy = 2.6
-				boss.act("hurt")
-				say("Loki is dizzy! Hit him now! (double damage)", 1.6)
-				burst(boss.position + Vector3(0, L * 0.6, 0), Color(1, 0.95, 0.4), 18, L * 0.3)
-		"dizzy":
-			boss_dizzy -= dt
-			if boss_dizzy <= 0.0:
-				boss_state = "chase"
-				boss_charge_t = rng.randf_range(5.5, 8.0)
-				boss_t = 0.8
-	if v.length() > 0.01:
-		boss.position += v * dt
-		if boss_state != "charge":
-			boss.face_towards(v, dt, 5.0)
-	boss.position.y = terrain.height(boss.position.x, boss.position.z)
-	if boss_state == "chase" or boss_state == "charge":
-		boss.anim_tick(dt, true)
-	boss_bar.value = boss.hp / boss.max_hp * 100.0
+	var reach := m.radius + psize * BODY * 0.3 + L * 0.12
+	if m.wind > 0.0:
+		m.wind -= dt
+		m.face_towards(m.charge_dir, dt, 8.0)
+		if m.wind <= 0.0:
+			m.charge = 1.1
+	elif m.charge > 0.0:
+		m.charge -= dt
+		v = m.charge_dir * spd * 2.6
+		if dist < reach and m.cd <= 0.0:
+			m.cd = 1.0
+			_boss_hit_player(0.16)
+		if m.charge <= 0.0:
+			m.dizzy = 2.2
+			say("%s is dizzy! Hit now for double damage!" % m.name_txt, 1.4)
+			burst(m.position + Vector3(0, L * 0.5, 0), Color(1, 0.95, 0.4), 18, L * 0.25)
+	elif m.dizzy > 0.0:
+		m.dizzy -= dt
+	elif W.get("main", false) and _mantis_tick(m, dt, d, dist, reach, ph):
+		pass
+	else:
+		if dist > reach * 0.85:
+			v = d.normalized() * spd
+		if dist < reach and m.cd <= 0.0:
+			m.cd = 1.1 if ph == 3 else 1.5
+			m.warn_t = 0.5
+			m.warn_r = reach * 1.15
+			m.warn_at = m.position
+			m.act("attack")
+			get_tree().create_timer(0.45).timeout.connect(_boss_bite.bind(m, reach))
+		if m.bark_t <= 0.0:
+			m.bark_t = 4.5 if ph == 3 else 6.0 if ph == 2 else 8.0
+			m.warn_t = 0.45
+			m.warn_r = L * 1.5
+			m.warn_at = m.position
+			m.act("react")
+			say("%s Jump!" % W.shout, 0.8)
+			get_tree().create_timer(0.3).timeout.connect(_boss_bark.bind(m))
+		if ph >= 2 and m.charge_t <= 0.0 and dist > reach * 1.5:
+			m.charge_t = 7.0 if ph == 3 else 10.0
+			m.wind = 0.7
+			m.charge_dir = d.normalized()
+			m.warn_t = 0.7
+			m.warn_r = m.radius * 1.6
+			m.warn_at = m.position
+			m.act("react")
+			say("%s is charging! Jump aside!" % m.name_txt, 1.2)
+	if v.length_squared() > 0.01:
+		m.position += v * dt
+		if m.charge <= 0.0:
+			m.face_towards(v, dt, 6.0)
+	elif dist > 1.0 and m.dizzy <= 0.0 and m.wind <= 0.0:
+		m.face_towards(d, dt, 4.0)
+	var l := Vector2(m.position.x, m.position.z).length()
+	if l > WORLD_R - L * 0.6:
+		m.position.x *= (WORLD_R - L * 0.6) / l
+		m.position.z *= (WORLD_R - L * 0.6) / l
+	m.position.y = terrain.height(m.position.x, m.position.z)
+	m.anim_tick(dt, v.length() > 0.1)
+	# warning ring
+	m.warn_t = maxf(0.0, m.warn_t - dt)
+	var on := m.warn_t > 0.0 or m.wind > 0.0
+	var wp: Vector3 = m.leap.to if m.leap.size() > 0 else (m.position if m.wind > 0.0 else m.warn_at)
+	boss_warn.position = Vector3(wp.x, terrain.height(wp.x, wp.z) + 0.3, wp.z)
+	var wr: float = m.warn_r if m.warn_r > 0.0 else reach
+	boss_warn.scale = Vector3(wr, wr * 0.3, wr)
+	(boss_warn.material_override as StandardMaterial3D).albedo_color.a = (0.45 + 0.4 * sin(time_played * 30.0)) if on else 0.0
+	# you can't walk through the boss
+	if dist < m.radius + psize * BODY * 0.18 and dist > 0.01:
+		player.position += d.normalized() * (m.radius + psize * BODY * 0.18 - dist)
+	boss_bar.value = frac * 100.0
 
-func _show_ring(at: Vector3, r: float) -> void:
-	boss_ring.position = at + Vector3(0, 0.3, 0)
-	boss_ring.scale = Vector3(r, r * 0.5, r)
-	var rmat: StandardMaterial3D = boss_ring.mesh.material
-	rmat.albedo_color.a = 0.9
+func _boss_bite(m: Mob, reach: float) -> void:
+	if boss != m or boss_dead or state != "play":
+		return
+	var dd: Vector3 = player.position - m.position
+	dd.y = 0
+	if dd.length() < reach * 1.15:
+		_boss_hit_player(0.12)
+
+func _boss_bark(m: Mob) -> void:
+	if boss != m or boss_dead or state != "play":
+		return
+	ring(m.position, Color(1, 0.94, 0.63), boss_len * 1.5)
+	var dd: Vector3 = player.position - m.position
+	dd.y = 0
+	if dd.length() < boss_len * 1.5 and on_ground:
+		_boss_hit_player(0.08)
+
+func _boss_slash(m: Mob, reach: float, f: float) -> void:
+	if boss != m or boss_dead or state != "play":
+		return
+	var dd: Vector3 = player.position - m.position
+	dd.y = 0
+	if dd.length() < reach * 1.2:
+		_boss_hit_player(f)
+
+## The Mantis King's own moves: a slash combo up close, a leap strike, and blades that burst from the ground.
+func _mantis_tick(m: Mob, dt: float, d: Vector3, dist: float, reach: float, ph: int) -> bool:
+	var L := boss_len
+	var tp: float = W.get("tempo", 1.0)
+	if m.leap_t < 0.0 and m.sum_t < 0.0:
+		m.leap_t = 6.0 / tp
+		m.sum_t = 9.0 / tp
+	m.leap_t -= dt
+	m.sum_t -= dt
+	if m.leap.size() > 0:
+		var lp := m.leap
+		lp.t += dt
+		var k := clampf((lp.t - 0.35) / 1.05, 0.0, 1.0)
+		m.position.x = lerpf(lp.from.x, lp.to.x, k)
+		m.position.z = lerpf(lp.from.z, lp.to.z, k)
+		if k >= 1.0 and not lp.hit:
+			lp.hit = true
+			ring(lp.to, Color(0.48, 0.85, 0.31), L * 0.9)
+			ring(lp.to, Color(1, 0.78, 0.23), L * 0.6)
+			burst(lp.to + Vector3(0, 1, 0), Color(0.6, 0.88, 0.44), 30, L * 0.2)
+			var dd: Vector3 = player.position - m.position
+			dd.y = 0
+			if dd.length() < L * 0.9 and on_ground:
+				_boss_hit_player(0.15)
+		if lp.t > 1.9:
+			m.leap = {}
+		return true
+	if m.busy > 0.0:
+		m.busy -= dt
+		return true
+	if ph >= 2 and m.leap_t <= 0.0 and dist > reach:
+		m.leap_t = (6.0 if ph == 3 else 8.0) / tp
+		m.leap = {"from": m.position, "to": Vector3(player.position.x, 0, player.position.z), "t": 0.0, "hit": false}
+		m.warn_t = 1.4
+		m.warn_r = L * 0.9
+		m.face_towards(d, 1.0, 100.0)
+		m.act("leap" if m.has_clip("leap") else "attack")
+		say("The Mantis King leaps! Jump or run!", 1.1)
+		return true
+	if m.sum_t <= 0.0:
+		m.sum_t = (8.0 if ph == 3 else 11.0) / tp
+		m.busy = 1.2 / sqrt(tp)
+		m.act("summon" if m.has_clip("summon") else "react")
+		say("Blades from the ground! Move!", 1.1)
+		var n: int = (5 if ph == 3 else 3) + int(W.get("stage", 1)) - 1
+		for i in n:
+			var a := rng.randf() * TAU
+			var r := 0.0 if i == 0 else rng.randf_range(2.0, 6.0) * psize * 0.35
+			var at := player.position + Vector3(cos(a) * r, 0, sin(a) * r)
+			at.y = terrain.height(at.x, at.z)
+			var R := maxf(2.5, psize * 0.55)
+			var mi := MeshInstance3D.new()
+			mi.mesh = _ring_mesh
+			var mm := StandardMaterial3D.new()
+			mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mm.albedo_color = Color(0.48, 0.85, 0.31, 0.7)
+			mi.material_override = mm
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+			mi.position = at + Vector3(0, 0.25, 0)
+			mi.scale = Vector3(R, R * 0.3, R)
+			blades.append([mi, at, R, 1.0 + i * 0.12])
+		return true
+	if dist < reach and m.cd <= 0.0 and rng.randf() < 0.6:
+		m.cd = (1.6 if ph == 3 else 2.2) / tp
+		m.busy = 1.5 / sqrt(tp)
+		m.warn_t = 1.4
+		m.warn_r = reach * 1.2
+		m.warn_at = m.position
+		m.act("slash" if m.has_clip("slash") else "attack")
+		get_tree().create_timer(0.27).timeout.connect(_boss_slash.bind(m, reach, 0.06))
+		get_tree().create_timer(0.8).timeout.connect(_boss_slash.bind(m, reach, 0.06))
+		get_tree().create_timer(1.33).timeout.connect(_boss_slash.bind(m, reach, 0.09))
+		return true
+	return false
+
+func _blades_tick(dt: float) -> void:
+	var keep: Array = []
+	for b in blades:
+		b[3] -= dt
+		if b[3] <= 0.0:
+			ring(b[1], Color(0.6, 0.88, 0.44), b[2] * 1.2)
+			burst(b[1] + Vector3(0, b[2] * 0.4, 0), Color(0.85, 0.94, 0.63), 20, b[2] * 0.3)
+			var dd: Vector3 = player.position - b[1]
+			dd.y = 0
+			if dd.length() < b[2] and not boss_dead:
+				_boss_hit_player(0.09)
+			b[0].queue_free()
+		else:
+			keep.append(b)
+	blades = keep
+
+func _boss_hit_player(frac: float) -> void:
+	if inv > 0.0:
+		return
+	hurt_player(frac)
 
 func _boss_hurt(dmg: float) -> void:
-	if boss_state == "dizzy":
+	if boss.dizzy > 0.0:
 		dmg *= 2.0
 	boss.hp -= dmg
 	boss.flash = 0.15
-	if boss.hp <= 0.0 and boss.alive:
+	if boss.hp <= 0.0 and boss.alive and not boss_dead:
 		boss.alive = false
+		boss_dead = true
 		boss.act("death")
-		say("You beat LOKI!", 3.0)
-		burst(boss.position + Vector3(0, boss.size * 0.5, 0), Color(1, 0.85, 0.3), 40, boss.size * 0.4)
-		get_tree().create_timer(2.5).timeout.connect(func(): _end(true))
+		(boss_warn.material_override as StandardMaterial3D).albedo_color.a = 0.0
+		say("You beat %s!" % W.boss_name.to_upper(), 3.0)
+		for i in 8:
+			get_tree().create_timer(i * 0.28).timeout.connect(_victory_ring.bind(i))
+		get_tree().create_timer(0.6).timeout.connect(func(): player.act("happy"))
+		get_tree().create_timer(3.0).timeout.connect(func(): _end(true))
+
+func _victory_ring(i: int) -> void:
+	if not boss:
+		return
+	var cols := [Color(1, 0.78, 0.23), Color(0.72, 0.95, 0.3), Color(1, 0.48, 0.35), Color(0.48, 0.85, 1)]
+	ring(boss.position, cols[i % 4], boss_len * (0.6 + i * 0.25))
+	burst(boss.position + Vector3(0, boss_len * 0.4, 0), cols[i % 3], 30, boss_len * 0.15)
 
 # =====================================================================
 # Effects
@@ -1134,7 +1414,7 @@ func say(t: String, secs: float) -> void:
 	say_t = secs
 
 # =====================================================================
-# UI
+# UI helpers
 func _box(bg: Color, border: Color = Color(0, 0, 0, 0), bw := 0, radius := 14) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
@@ -1163,25 +1443,59 @@ func _button(t: String, size := 26, col := Color(0.56, 0.88, 0.29)) -> Button:
 	b.add_theme_color_override("font_color", Color(0.07, 0.15, 0.05))
 	b.add_theme_color_override("font_hover_color", Color(0.07, 0.15, 0.05))
 	b.add_theme_color_override("font_pressed_color", Color(0.07, 0.15, 0.05))
+	b.add_theme_color_override("font_disabled_color", Color(0.07, 0.15, 0.05, 0.55))
 	b.add_theme_stylebox_override("normal", _box(col, Color(1, 1, 1, 0.3), 2, 18))
 	b.add_theme_stylebox_override("hover", _box(col.lightened(0.15), Color(1, 1, 1, 0.5), 2, 18))
 	b.add_theme_stylebox_override("pressed", _box(col.darkened(0.15), Color(1, 1, 1, 0.5), 2, 18))
+	b.add_theme_stylebox_override("disabled", _box(col.darkened(0.45), Color(1, 1, 1, 0.15), 2, 18))
 	b.focus_mode = Control.FOCUS_NONE
 	return b
 
+func _panel(nm: String, w: float, h: float) -> VBoxContainer:
+	var pc := PanelContainer.new()
+	pc.set_anchors_preset(Control.PRESET_CENTER)
+	pc.offset_left = -w / 2
+	pc.offset_right = w / 2
+	pc.offset_top = -h / 2
+	pc.offset_bottom = h / 2
+	pc.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.92), Color(1, 0.81, 0.25, 0.6), 3, 26))
+	pc.visible = false
+	uroot.add_child(pc)
+	panels[nm] = pc
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 12)
+	pc.add_child(v)
+	return v
+
+func _show(nm: String) -> void:
+	for k in panels:
+		panels[k].visible = k == nm
+	if nm != "":
+		hud.visible = false
+
+func _thumb(sp: String) -> Texture2D:
+	if not _thumbs.has(sp):
+		var p := "res://assets/thumbs/%s.webp" % sp
+		_thumbs[sp] = load(p) if ResourceLoader.exists(p) else null
+	return _thumbs[sp]
+
+# =====================================================================
+# UI
 func _build_ui() -> void:
 	ui = CanvasLayer.new()
 	add_child(ui)
-	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui.add_child(root)
+	uroot = Control.new()
+	uroot.set_anchors_preset(Control.PRESET_FULL_RECT)
+	uroot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(uroot)
 
 	# ---- HUD ----
 	hud = Control.new()
 	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(hud)
+	hud.visible = false
+	uroot.add_child(hud)
 	var top := HBoxContainer.new()
 	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	top.offset_left = 16
@@ -1192,13 +1506,16 @@ func _build_ui() -> void:
 	var hpbox := VBoxContainer.new()
 	hpbox.custom_minimum_size = Vector2(260, 0)
 	top.add_child(hpbox)
-	hpbox.add_child(_label("Pip the Cobra", 16))
+	lbl_name = _label(Data.SPECIES[player.species].name, 16)
+	hpbox.add_child(lbl_name)
 	bar_hp = ProgressBar.new()
 	bar_hp.custom_minimum_size = Vector2(260, 18)
 	bar_hp.show_percentage = false
 	bar_hp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 9))
 	bar_hp.add_theme_stylebox_override("fill", _box(Color(0.5, 0.9, 0.3), Color(0, 0, 0, 0), 0, 9))
 	hpbox.add_child(bar_hp)
+	lbl_lives = _label("", 18, Color(1, 0.45, 0.45))
+	hpbox.add_child(lbl_lives)
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1232,20 +1549,22 @@ func _build_ui() -> void:
 	lbl_fps = _label("", 16, Color(0.8, 1, 0.8))
 	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	rbox.add_child(lbl_fps)
+	var menu_btn := _button("Menu", 18, Color(0.85, 0.85, 0.8))
+	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	menu_btn.pressed.connect(func():
+		if state == "play":
+			state = "paused"
+			_show("pause"))
+	rbox.add_child(menu_btn)
+
 	lbl_stats = _label("", 13, Color(0.85, 1, 0.85))
-	lbl_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	lbl_stats.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	lbl_stats.offset_left = 16
 	lbl_stats.offset_top = -52
 	lbl_stats.offset_right = 600
 	lbl_stats.offset_bottom = -8
-	lbl_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	lbl_stats.visible = false
-	root.add_child(lbl_stats)
-	var menu_btn := _button("Menu", 18, Color(0.85, 0.85, 0.8))
-	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	menu_btn.pressed.connect(_show_menu)
-	rbox.add_child(menu_btn)
+	lbl_stats.visible = show_stats
+	uroot.add_child(lbl_stats)
 
 	lbl_say = _label("", 26)
 	lbl_say.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -1255,7 +1574,7 @@ func _build_ui() -> void:
 	lbl_say.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl_say.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_say.visible = false
-	hud.add_child(lbl_say)
+	uroot.add_child(lbl_say)
 
 	# boss bar
 	boss_panel = VBoxContainer.new()
@@ -1266,9 +1585,9 @@ func _build_ui() -> void:
 	boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	boss_panel.visible = false
 	hud.add_child(boss_panel)
-	var bl := _label("LOKI - The Boston Terrier", 22, Color(1, 0.84, 0.28))
-	bl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	boss_panel.add_child(bl)
+	boss_name_lbl = _label("", 22, Color(1, 0.84, 0.28))
+	boss_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	boss_panel.add_child(boss_name_lbl)
 	boss_bar = ProgressBar.new()
 	boss_bar.custom_minimum_size = Vector2(600, 20)
 	boss_bar.show_percentage = false
@@ -1309,94 +1628,399 @@ func _build_ui() -> void:
 	btn_bite = bb
 	hud.add_child(bb)
 
-	# ---- menu ----
-	menu_panel = PanelContainer.new()
-	menu_panel.set_anchors_preset(Control.PRESET_CENTER)
-	menu_panel.offset_left = -300
-	menu_panel.offset_right = 300
-	menu_panel.offset_top = -260
-	menu_panel.offset_bottom = 260
-	menu_panel.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.9), Color(1, 0.81, 0.25, 0.6), 3, 26))
-	root.add_child(menu_panel)
-	var mv := VBoxContainer.new()
-	mv.alignment = BoxContainer.ALIGNMENT_CENTER
-	mv.add_theme_constant_override("separation", 14)
-	menu_panel.add_child(mv)
-	var t1 := _label("TINY", 30, Color(0.75, 0.95, 0.42))
+	_build_home()
+	_build_starter()
+	_build_worlds()
+	_build_creatures()
+	_build_pause()
+	_build_end()
+
+	# ---- cards ----
+	var cp := VBoxContainer.new()
+	cp.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cp.offset_bottom = -26
+	cp.alignment = BoxContainer.ALIGNMENT_END
+	cp.add_theme_constant_override("separation", 10)
+	cp.visible = false
+	uroot.add_child(cp)
+	panels["cards"] = cp
+	cards_title = _label("", 28, Color(1, 0.84, 0.28))
+	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cp.add_child(cards_title)
+	cards_row = HBoxContainer.new()
+	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	cards_row.add_theme_constant_override("separation", 18)
+	cp.add_child(cards_row)
+
+# ---- home: the title, your creature turning on the spot, and where to go
+func _build_home() -> void:
+	var pc := PanelContainer.new()
+	pc.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	pc.offset_left = 24
+	pc.offset_right = 470
+	pc.offset_top = 24
+	pc.offset_bottom = -24
+	pc.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.86), Color(1, 0.81, 0.25, 0.6), 3, 26))
+	pc.visible = false
+	uroot.add_child(pc)
+	panels["home"] = pc
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 12)
+	pc.add_child(v)
+	var t1 := _label("TINY", 26, Color(0.75, 0.95, 0.42))
 	t1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mv.add_child(t1)
-	var t2 := _label("TITANS", 64, Color(1, 0.81, 0.25))
+	v.add_child(t1)
+	var t2 := _label("TITANS", 58, Color(1, 0.81, 0.25))
 	t2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mv.add_child(t2)
-	var t3 := _label("Godot test build: Forest world", 16, Color(0.8, 0.9, 0.8))
-	t3.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mv.add_child(t3)
-	var b1 := _button("Play from Level 1", 26)
-	b1.pressed.connect(func(): start_game(1))
-	mv.add_child(b1)
-	var b2 := _button("Skip to Titan Mode (Level 30)", 22, Color(1.0, 0.68, 0.3))
-	b2.pressed.connect(func(): start_game(30))
-	mv.add_child(b2)
-	var b3 := _button("Skip to Level 60 (big swarms)", 22, Color(1.0, 0.55, 0.35))
-	b3.pressed.connect(func(): start_game(60))
-	mv.add_child(b3)
-	var b4 := _button("Skip to the Loki boss", 22, Color(1.0, 0.45, 0.4))
-	b4.pressed.connect(func(): start_game(MAXLVL))
-	mv.add_child(b4)
+	v.add_child(t2)
+	home_name = _label("", 22, Color(0.95, 1, 0.9))
+	home_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(home_name)
+	home_blurb = _label("", 15, Color(0.8, 0.9, 0.8))
+	home_blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	home_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(home_blurb)
+	var b1 := _button("Play", 30)
+	b1.pressed.connect(func():
+		_refresh_worlds()
+		_show("worlds"))
+	v.add_child(b1)
+	var b2 := _button("Creatures", 24, Color(0.45, 0.75, 1.0))
+	b2.pressed.connect(func():
+		_refresh_creatures()
+		_show("creatures"))
+	v.add_child(b2)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
-	mv.add_child(row)
-	btn_quality = _button("", 18, Color(0.75, 0.82, 0.95))
+	v.add_child(row)
+	btn_quality = _button("", 16, Color(0.75, 0.82, 0.95))
 	btn_quality.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_quality.pressed.connect(_cycle_quality)
 	row.add_child(btn_quality)
-	var bs := _button("Show stats", 18, Color(0.75, 0.82, 0.95))
+	var bs := _button("Show stats" if not show_stats else "Hide stats", 16, Color(0.75, 0.82, 0.95))
 	bs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bs.pressed.connect(func():
 		show_stats = not show_stats
 		lbl_stats.visible = show_stats
-		bs.text = "Hide stats" if show_stats else "Show stats")
+		bs.text = "Hide stats" if show_stats else "Show stats"
+		_save_settings())
 	row.add_child(bs)
+	var bt := _button("Test tools: off", 14, Color(0.7, 0.7, 0.7))
+	bt.pressed.connect(func():
+		test_tools = not test_tools
+		bt.text = "Test tools: on (skip levels, all worlds open)" if test_tools else "Test tools: off")
+	v.add_child(bt)
 
-	# ---- cards ----
-	cards_panel = VBoxContainer.new()
-	cards_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	cards_panel.offset_bottom = -26
-	cards_panel.alignment = BoxContainer.ALIGNMENT_END
-	cards_panel.add_theme_constant_override("separation", 10)
-	cards_panel.visible = false
-	root.add_child(cards_panel)
-	cards_title = _label("", 28, Color(1, 0.84, 0.28))
-	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	cards_panel.add_child(cards_title)
-	cards_row = HBoxContainer.new()
-	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards_row.add_theme_constant_override("separation", 18)
-	cards_panel.add_child(cards_row)
+func _show_home() -> void:
+	state = "menu"
+	_clear_boss()
+	for m in mobs.duplicate():
+		drop_mob(m)
+	orbs.clear()
+	orb_mm.visible_instance_count = 0
+	psize = 0.6
+	player.position = Vector3(0, terrain.height(0, 0), 0)
+	player.set_game_size(psize)
+	player.dead = false
+	player.play("idle")
+	var S: Dictionary = Data.SPECIES[player.species]
+	home_name.text = S.name
+	home_blurb.text = S.blurb
+	hud.visible = false
+	_show("home")
 
-	# ---- end screen ----
-	end_panel = PanelContainer.new()
-	end_panel.set_anchors_preset(Control.PRESET_CENTER)
-	end_panel.offset_left = -280
-	end_panel.offset_right = 280
-	end_panel.offset_top = -170
-	end_panel.offset_bottom = 170
-	end_panel.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.92), Color(1, 0.81, 0.25, 0.6), 3, 26))
-	end_panel.visible = false
-	root.add_child(end_panel)
-	var ev := VBoxContainer.new()
-	ev.alignment = BoxContainer.ALIGNMENT_CENTER
-	ev.add_theme_constant_override("separation", 14)
-	end_panel.add_child(ev)
-	end_title = _label("", 40, Color(1, 0.84, 0.28))
+# ---- first launch: pick a starter
+func _build_starter() -> void:
+	var v := _panel("starter", 760, 420)
+	var t := _label("Pick your first creature!", 34, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 18)
+	v.add_child(row)
+	for sp in Data.STARTERS:
+		var b := _crit_button(sp, true)
+		b.custom_minimum_size = Vector2(210, 250)
+		b.pressed.connect(_choose_starter.bind(sp))
+		row.add_child(b)
+	var n := _label("You unlock the others by playing.", 16, Color(0.8, 0.9, 0.8))
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(n)
+
+func _choose_starter(sp: String) -> void:
+	Save.set_starter(sp)
+	_make_player()
+	lbl_name.text = Data.SPECIES[sp].name
+	_show_home()
+
+func _crit_button(sp: String, open: bool) -> Button:
+	var b := Button.new()
+	b.icon = _thumb(sp)
+	b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+	b.text = Data.SPECIES[sp].name.split(" the ")[0] if open else "Locked"
+	b.add_theme_font_size_override("font_size", 16)
+	for cn in ["font_color", "font_hover_color", "font_pressed_color", "font_disabled_color"]:
+		b.add_theme_color_override(cn, Color.WHITE if open else Color(1, 1, 1, 0.5))
+	var col := Color(1, 0.84, 0.28) if Data.SPECIES[sp].get("legendary", false) else Color(0.5, 0.9, 0.3)
+	b.add_theme_stylebox_override("normal", _box(Color(0.1, 0.18, 0.12, 0.95), col if open else Color(0.4, 0.4, 0.4), 3, 16))
+	b.add_theme_stylebox_override("hover", _box(Color(0.16, 0.26, 0.18, 0.95), col, 4, 16))
+	b.add_theme_stylebox_override("pressed", _box(Color(0.2, 0.32, 0.2, 0.95), col, 4, 16))
+	b.add_theme_stylebox_override("disabled", _box(Color(0.06, 0.08, 0.07, 0.95), Color(0.3, 0.3, 0.3), 2, 16))
+	b.focus_mode = Control.FOCUS_NONE
+	if not open:
+		b.modulate = Color(0.55, 0.55, 0.55)
+	return b
+
+# ---- worlds
+func _build_worlds() -> void:
+	var v := _panel("worlds", 900, 600)
+	var t := _label("Choose a world", 32, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(860, 450)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	world_list = VBoxContainer.new()
+	world_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	world_list.add_theme_constant_override("separation", 10)
+	sc.add_child(world_list)
+	var back := _button("Back", 20, Color(0.85, 0.85, 0.8))
+	back.pressed.connect(_show_home)
+	v.add_child(back)
+
+func _refresh_worlds() -> void:
+	for c in world_list.get_children():
+		c.queue_free()
+	var sp := player.species
+	for i in Data.WORLDS.size():
+		var w: Dictionary = Data.WORLDS[i]
+		var open := Save.world_open(i) or test_tools
+		var st := Save.world_stars(sp, w.key)
+		var stars := ""
+		for b in st:
+			stars += "*" if b else "-"
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		world_list.add_child(row)
+		var b := _button("", 20, Color(0.56, 0.88, 0.29) if open else Color(0.45, 0.45, 0.45))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 74)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		var beaten := Save.world_beaten(w.key)
+		if open:
+			b.text = "%s   [%s]%s\n%s  Boss: %s" % [w.name, stars, "   Beaten" if beaten else "", w.desc, w.boss_name]
+		else:
+			b.text = "%s   (locked)\nBeat %s to unlock" % [w.name, Data.WORLDS[i - 1].boss_name]
+		b.disabled = not open
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.pressed.connect(_go.bind({"mode": "world", "world": w.key, "start_level": 1}))
+		row.add_child(b)
+		if test_tools and open:
+			for L in [30, 60, 80]:
+				var tb := _button("L%d" % L, 16, Color(1.0, 0.6, 0.35))
+				tb.custom_minimum_size = Vector2(64, 74)
+				tb.pressed.connect(_go.bind({"mode": "world", "world": w.key, "start_level": L}))
+				row.add_child(tb)
+	# the final boss: open once every world is beaten
+	if Save.all_worlds_beaten() or test_tools:
+		var done := Save.mantis_stage()
+		var nxt := mini(3, done + 1)
+		var S: Dictionary = Data.MAIN_STAGES[nxt - 1]
+		var b := _button("MAIN BOSS: %s\n%s%s" % [S.boss_name, S.boss_title, "   (all 3 stages beaten)" if done >= 3 else "   Stage %d of 3" % nxt], 22, Color(1.0, 0.45, 0.4))
+		b.custom_minimum_size = Vector2(0, 80)
+		b.pressed.connect(_go.bind({"mode": "throne", "stage": nxt}))
+		world_list.add_child(b)
+		if done >= 3 or test_tools:
+			var row := HBoxContainer.new()
+			row.alignment = BoxContainer.ALIGNMENT_CENTER
+			row.add_theme_constant_override("separation", 10)
+			world_list.add_child(row)
+			for k in 3:
+				var rb := _button("Replay stage %d" % (k + 1), 16, Color(1.0, 0.6, 0.5))
+				rb.pressed.connect(_go.bind({"mode": "throne", "stage": k + 1}))
+				row.add_child(rb)
+	else:
+		var n := _label("Beat every world's boss to face the Main Boss.", 16, Color(0.8, 0.9, 0.8))
+		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		world_list.add_child(n)
+
+## Load the chosen world fresh (each world has its own look and plants).
+func _go(pend: Dictionary) -> void:
+	Save.pending = pend
+	get_tree().reload_current_scene()
+
+# ---- creatures
+func _build_creatures() -> void:
+	var v := _panel("creatures", 1180, 660)
+	var t := _label("Creatures", 30, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(1140, 400)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	crit_grid = GridContainer.new()
+	crit_grid.columns = 7
+	crit_grid.add_theme_constant_override("h_separation", 10)
+	crit_grid.add_theme_constant_override("v_separation", 10)
+	sc.add_child(crit_grid)
+	crit_info = _label("", 17, Color(0.9, 1, 0.9))
+	crit_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	crit_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(crit_info)
+	skin_row = HBoxContainer.new()
+	skin_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	skin_row.add_theme_constant_override("separation", 8)
+	v.add_child(skin_row)
+	var back := _button("Done", 20, Color(0.85, 0.85, 0.8))
+	back.pressed.connect(_show_home)
+	v.add_child(back)
+
+func _refresh_creatures() -> void:
+	for c in crit_grid.get_children():
+		c.queue_free()
+	for sp in Data.ORDER:
+		var open := Save.is_unlocked(sp)
+		var b := _crit_button(sp, open)
+		b.custom_minimum_size = Vector2(150, 170)
+		b.pressed.connect(_pick_creature.bind(sp))
+		crit_grid.add_child(b)
+	_pick_creature(player.species)
+
+func _pick_creature(sp: String) -> void:
+	pick_sp = sp
+	for c in skin_row.get_children():
+		c.queue_free()
+	var S: Dictionary = Data.SPECIES[sp]
+	if not Save.is_unlocked(sp):
+		crit_info.text = "%s  (locked)\nHow to unlock: %s" % [S.name, Data.goal_text(sp)]
+		return
+	crit_info.text = "%s: %s" % [S.name, S.blurb]
+	if sp != player.species:
+		Save.set_active(sp, "")
+		_make_player()
+		lbl_name.text = S.name
+	if S.has("skins"):
+		var cur := player.skin if player.skin != "" else String(S.skins.keys()[0])
+		for sk in S.skins:
+			var ok := Save.skin_unlocked(sk)
+			var b := _button(S.skins[sk] if ok else "%s (locked)" % S.skins[sk], 15, Color(1, 0.84, 0.28) if sk == cur else Color(0.75, 0.82, 0.95))
+			b.disabled = not ok
+			if not ok:
+				b.tooltip_text = "Unlock: %s" % _skin_goal(sk)
+			b.pressed.connect(_pick_skin.bind(sp, sk))
+			skin_row.add_child(b)
+
+func _pick_skin(sp: String, sk: String) -> void:
+	Save.set_active(sp, sk)
+	_make_player()
+	_pick_creature(sp)
+
+func _skin_goal(sk: String) -> String:
+	var g: Array = Data.SKIN_GOALS.get(sk, [])
+	if g.is_empty():
+		return ""
+	match g[0]:
+		"world": return "reach level %d in Open World" % g[1]
+		"hunt": return "score %d in Bug Hunt" % g[1]
+		"runner": return "score %d in Endless Runner" % g[1]
+		"wins": return "win %d battles" % g[1]
+		"mantisStage": return "beat the Angry Mantis King"
+	return ""
+
+# ---- pause
+func _build_pause() -> void:
+	var v := _panel("pause", 460, 330)
+	var t := _label("Paused", 34, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var b1 := _button("Keep playing", 24)
+	b1.pressed.connect(func():
+		state = "play"
+		_show("")
+		hud.visible = true)
+	v.add_child(b1)
+	var b2 := _button("Restart this world", 20, Color(1.0, 0.68, 0.3))
+	b2.pressed.connect(func(): _go(_replay(start_level)))
+	v.add_child(b2)
+	var b3 := _button("Quit to home", 20, Color(0.85, 0.85, 0.8))
+	b3.pressed.connect(func(): _go({}))
+	v.add_child(b3)
+
+func _replay(from_level: int) -> Dictionary:
+	return {"mode": "throne" if W.get("main", false) else "world", "world": W.key, "stage": W.get("stage", 1), "start_level": from_level}
+
+# ---- results
+func _build_end() -> void:
+	var v := _panel("end", 620, 420)
+	end_title = _label("", 38, Color(1, 0.84, 0.28))
 	end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ev.add_child(end_title)
-	end_body = _label("", 20)
+	v.add_child(end_title)
+	end_body = _label("", 19)
 	end_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ev.add_child(end_body)
-	var again := _button("Back to menu", 24)
-	again.pressed.connect(_show_menu)
-	ev.add_child(again)
+	end_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(end_body)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	v.add_child(row)
+	var again := _button("Play again", 22)
+	again.pressed.connect(func(): _go(_replay(1)))
+	row.add_child(again)
+	var home := _button("Home", 22, Color(0.85, 0.85, 0.8))
+	home.pressed.connect(func(): _go({}))
+	row.add_child(home)
+
+func _end(win: bool) -> void:
+	if state == "win" or state == "dead":
+		return
+	state = "win" if win else "dead"
+	var mins := "%d:%02d" % [int(time_played) / 60, int(time_played) % 60]
+	var lines: Array = []
+	if win and W.get("main", false):
+		var stg: int = W.stage
+		var was := Save.mantis_stage()
+		Save.record_mantis(stg)
+		end_title.text = "You beat the %s!" % W.boss_name
+		if stg < 3:
+			lines.append("Stage %d of 3 done. The %s awaits..." % [stg, Data.MAIN_STAGES[stg].boss_name])
+		elif was < 3:
+			lines.append("The Mantis King joins your team!")
+	elif win:
+		var r := Save.record_world_win(W.key, player.species, lives == 3, time_played < 1200.0)
+		end_title.text = "You beat %s!" % W.boss_name
+		var st := ""
+		for b in r.stars:
+			st += "*  " if b else "-  "
+		lines.append("Stars for %s:  %s" % [Data.SPECIES[player.species].name, st])
+		lines.append("* Beat the boss   * Never lost a life   * Under 20 minutes")
+		if r.new_stars > 0:
+			lines.append("+%d new star%s!" % [r.new_stars, "s" if r.new_stars > 1 else ""])
+		if r.opened.size() > 0:
+			lines.append("New world unlocked: %s!" % r.opened.name)
+		if W.key == "forest" and r.first:
+			lines.append("Loki joins your team!")
+		elif r.joined != "":
+			lines.append("%s joins your team!" % Data.SPECIES[r.joined].name)
+	else:
+		end_title.text = "Oh no!"
+	lines.append("Level %d  -  ate %d bugs  -  %s played" % [lvl + 1, eaten, mins])
+	end_body.text = "\n".join(lines)
+	_show("end")
+
+func _hud() -> void:
+	bar_hp.value = hp / max_hp * 100.0
+	lbl_level.text = "Level %d" % (lvl + 1)
+	var lo := LEVELS[lvl] if lvl > 0 else 0.6
+	var hi := LEVELS[mini(lvl + 1, MAXLVL - 1)]
+	bar_xp.value = 100.0 if lvl >= MAXLVL - 1 else clampf((psize - lo) / maxf(0.0001, hi - lo), 0.0, 1.0) * 100.0
+	lbl_sub.text = "%s  -  size %.1f%s" % [W.name, psize, "  -  TITAN MODE" if titan() else ""]
+	lbl_lives.text = "Lives: %d" % lives
 
 # =====================================================================
 # Graphics quality
@@ -1404,15 +2028,17 @@ func apply_quality() -> void:
 	var vp := get_viewport()
 	var q := q_level
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = [0.9, 0.75, 0.6][q]
-	vp.msaa_3d = Viewport.MSAA_2X if q == 0 else Viewport.MSAA_DISABLED
-	sun.shadow_enabled = q < 2
-	nature.set_shadows(q < 2)
-	nature.set_vis_mul([1.0, 0.85, 0.6][q])
-	RenderingServer.directional_shadow_atlas_set_size(2048 if q == 0 else 1024, true)
-	player.blob.visible = q >= 2
+	vp.scaling_3d_scale = [0.85, 0.72, 0.6][q]
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	# real shadows only on High: they were the biggest cost on phones
+	sun.shadow_enabled = q == 0
+	nature.set_shadows(q == 0)
+	nature.set_vis_mul([1.0, 0.9, 0.65][q])
+	RenderingServer.directional_shadow_atlas_set_size(2048, true)
+	if player:
+		player.blob.visible = q >= 1
 	for m in mobs:
-		m.blob.visible = q >= 2
+		m.blob.visible = q >= 1
 	if btn_quality:
 		btn_quality.text = "Graphics: %s" % ("Auto (%s)" % ["High", "Medium", "Low"][q] if quality_mode == "auto" else quality_mode.capitalize())
 	_save_settings()
@@ -1431,40 +2057,19 @@ func _load_settings() -> void:
 	if cf.load("user://settings.cfg") == OK:
 		quality_mode = cf.get_value("gfx", "mode", "auto")
 		q_level = cf.get_value("gfx", "level", 1)
+		show_stats = cf.get_value("gfx", "stats", false)
+		if cf.get_value("gfx", "v", 1) < 2:
+			# shadows moved to High only: everyone starts again on Medium
+			quality_mode = "auto"
+			q_level = 1
 
 func _save_settings() -> void:
 	var cf := ConfigFile.new()
+	cf.set_value("gfx", "v", 2)
 	cf.set_value("gfx", "mode", quality_mode)
 	cf.set_value("gfx", "level", q_level)
+	cf.set_value("gfx", "stats", show_stats)
 	cf.save("user://settings.cfg")
-
-func _show_menu() -> void:
-	state = "menu"
-	menu_panel.visible = true
-	cards_panel.visible = false
-	end_panel.visible = false
-	hud.visible = false
-
-func _end(win: bool) -> void:
-	if state == "win" or state == "dead":
-		return
-	state = "win" if win else "dead"
-	end_title.text = "You beat LOKI!" if win else "Oh no!"
-	end_body.text = "Level %d  -  ate %d bugs\n%d:%02d played" % [lvl + 1, eaten, int(time_played) / 60, int(time_played) % 60]
-	end_panel.visible = true
-	hud.visible = false
-
-func _hud() -> void:
-	bar_hp.value = hp / max_hp * 100.0
-	lbl_level.text = "Level %d" % (lvl + 1)
-	var lo := LEVELS[lvl] if lvl > 0 else 0.6
-	var hi := LEVELS[mini(lvl + 1, MAXLVL - 1)]
-	bar_xp.value = 100.0 if lvl >= MAXLVL - 1 else clampf((psize - lo) / maxf(0.0001, hi - lo), 0.0, 1.0) * 100.0
-	var sw := 0
-	for m in mobs:
-		if m.swarm:
-			sw += 1
-	lbl_sub.text = "size %.1f%s" % [psize, "  -  TITAN MODE" if titan() else ""]
 
 # =====================================================================
 # Touch joystick (left half of the screen)
@@ -1519,31 +2124,33 @@ func _autotest() -> void:
 	var shot := func(nm: String):
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("/tmp/tt_%s.png" % nm)
-		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " orbs=", orbs.size(), " lvl=", lvl + 1, " draws=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME), " ktris=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000)
+		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " lvl=", lvl + 1, " draws=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME), " ktris=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000)
 	show_stats = true
 	lbl_stats.visible = true
+	if not Save.has_starter():
+		Save.set_starter("toonCobra")
+		_make_player()
+	_show_home()
 	await get_tree().create_timer(2.0).timeout
-	await shot.call("menu")
+	await shot.call("home")
+	_refresh_creatures()
+	_show("creatures")
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("creatures")
+	test_tools = true
+	_refresh_worlds()
+	_show("worlds")
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("worlds")
 	start_game(1)
-	await get_tree().create_timer(4.0).timeout
+	await get_tree().create_timer(3.0).timeout
 	await shot.call("play1")
 	start_game(45)
-	for i in 10:
-		var o := card_options(1)
-		if o.size() > 0:
-			apply_card(o[0][0])
-	render_pw()
 	swarm_t = 0.0
-	await get_tree().create_timer(6.0).timeout
-	await shot.call("titan")
-	grow(LEVELS[lvl + 1] - psize + 0.01)
-	await get_tree().create_timer(0.5).timeout
-	await shot.call("cards")
-	if state == "cards":
-		pick_card(0)
-	pending_cards = 0
-	start_game(MAXLVL)
 	await get_tree().create_timer(5.0).timeout
+	await shot.call("titan")
+	start_game(MAXLVL)
+	await get_tree().create_timer(9.0).timeout
 	await shot.call("boss")
 	print("autotest done")
 	get_tree().quit()
