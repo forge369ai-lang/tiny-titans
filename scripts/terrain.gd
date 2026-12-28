@@ -2,10 +2,10 @@
 class_name Terrain
 extends MeshInstance3D
 
-var radius := 300.0
+var radius := 360.0
 var noise := FastNoiseLite.new()
 
-func _init(r: float = 300.0) -> void:
+func _init(r: float = 360.0) -> void:
 	radius = r
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.seed = 7
@@ -17,12 +17,14 @@ func height(x: float, z: float) -> float:
 	var d := Vector2(x, z).length()
 	# gentle bowl near the middle so the start area is flat, hills further out, a rim at the edge
 	h *= clampf(d / 40.0, 0.25, 1.0)
-	if d > radius - 20.0:
-		h += pow((d - (radius - 20.0)) / 20.0, 2.0) * 10.0
+	# a rim of hills past the edge, so the world feels closed in instead of ending
+	h += smoothstep(radius - 25.0, radius + 110.0, d) * 70.0
+	if d > radius:
+		h += noise.get_noise_2d(x * 2.3 + 50.0, z * 2.3) * minf(1.0, (d - radius) / 60.0) * 18.0
 	return h
 
 func build(tex: Texture2D) -> void:
-	var size := (radius + 80.0) * 2.0
+	var size := (radius + 170.0) * 2.0
 	var segs := 200
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)

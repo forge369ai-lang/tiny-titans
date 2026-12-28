@@ -5,7 +5,7 @@ extends Node3D
 const MAXLVL := 80
 const MAXSIZE := 39.9
 const TITAN_XP := 0.06
-const WORLD_R := 300.0
+const WORLD_R := 360.0
 const BODY := 1.9   # creature length per unit of size (same as the web game)
 
 var LEVELS: Array[float] = []
@@ -95,6 +95,23 @@ var joy_knob: Panel
 var btn_jump: Button
 var btn_bite: Button
 var card_opts: Array = []
+var lbl_stats: Label
+var btn_quality: Button
+
+# graphics quality: 0 high, 1 medium, 2 low. "auto" starts on medium and steps down if the phone struggles
+var quality_mode := "auto"
+var q_level := 1
+var fps_acc := 0.0
+var fps_n := 0
+var fps_wait := 4.0
+var show_stats := false
+
+# reuse creatures instead of building new ones (building them causes hitches)
+var mob_pool := {}
+var _ring_mesh: TorusMesh
+var _burst_mesh: SphereMesh
+var _venom_mesh: SphereMesh
+var _burst_mats := {}
 
 const CARDS := {
 	"spikes": {"pw": true, "icon": "SPIKES", "name": "Spike Orbit", "max": 5},
@@ -135,8 +152,11 @@ func _ready() -> void:
 			s = old30 * pow(MAXSIZE / old30, float(n - 29) / float(MAXLVL - 30))
 		LEVELS.append(s)
 	LEVELS[MAXLVL - 1] = MAXSIZE
+	Engine.max_fps = 60
+	_load_settings()
 	_build_world()
 	_build_ui()
+	apply_quality()
 	_show_menu()
 	if "--autotest" in OS.get_cmdline_user_args():
 		_autotest()
@@ -168,10 +188,31 @@ func _build_world() -> void:
 	sun.light_energy = 1.05
 	sun.light_color = Color(1.0, 0.96, 0.88)
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.shadow_blur = 1.5
 	sun.directional_shadow_max_distance = 50.0
 	add_child(sun)
 
+	_ring_mesh = TorusMesh.new()
+	_ring_mesh.inner_radius = 0.9
+	_ring_mesh.outer_radius = 1.0
+	_ring_mesh.rings = 32
+	_ring_mesh.ring_segments = 6
+	_burst_mesh = SphereMesh.new()
+	_burst_mesh.radius = 0.08
+	_burst_mesh.height = 0.16
+	_burst_mesh.radial_segments = 4
+	_burst_mesh.rings = 2
+	_venom_mesh = SphereMesh.new()
+	_venom_mesh.radius = 0.16
+	_venom_mesh.height = 0.32
+	_venom_mesh.radial_segments = 8
+	_venom_mesh.rings = 4
+	var vm := StandardMaterial3D.new()
+	vm.albedo_color = Color(0.6, 1.0, 0.35)
+	vm.emission_enabled = true
+	vm.emission = Color(0.4, 0.9, 0.2)
+	_venom_mesh.material = vm
 	terrain = Terrain.new(WORLD_R)
 	terrain.build(load("res://assets/textures/forest_grass.png"))
 	add_child(terrain)
@@ -190,6 +231,18 @@ func _build_world() -> void:
 	cam.near = 0.1
 	cam.far = 400.0
 	add_child(cam)
+	# build the bugs once up front so the first swarm doesn't stutter
+	for k in ["beetle", "spider", "hopper", "fly"]:
+		for i in (14 if k == "beetle" or k == "spider" else 8):
+			var m := Mob.new()
+			add_child(m)
+			m.setup_model("res://assets/bugs/%s.glb" % k, ["idle", "move", "fly"])
+			m.kind = k
+			m.visible = false
+			m.set_anim(false)
+			if not mob_pool.has(k):
+				mob_pool[k] = []
+			mob_pool[k].append(m)
 
 	orb_mm = MultiMesh.new()
 	orb_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -215,14 +268,15 @@ func _build_world() -> void:
 # =====================================================================
 # Starting and levels
 func start_game(start_level := 1) -> void:
-	for m in mobs:
-		m.queue_free()
+	for m in mobs.duplicate():
+		drop_mob(m)
 	mobs.clear()
 	orbs.clear()
 	for s in shots:
 		s[0].queue_free()
 	shots.clear()
 	if boss:
+		mobs.erase(boss)
 		boss.queue_free()
 		boss = null
 	if spikes_node:
@@ -296,7 +350,26 @@ func grow(gain: float) -> void:
 # =====================================================================
 func _process(dt: float) -> void:
 	dt = minf(dt, 0.05)
-	lbl_fps.text = "%d FPS" % Engine.get_frames_per_second()
+	var fps := Engine.get_frames_per_second()
+	lbl_fps.text = "%d FPS" % fps
+	if show_stats:
+		lbl_stats.text = "%s | %s\n%s quality, %d%% res | %d draws | %dk tris" % [
+			RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name(),
+			["High", "Medium", "Low"][q_level], int(get_viewport().scaling_3d_scale * 100.0),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000]
+	if state == "play" and quality_mode == "auto" and q_level < 2:
+		fps_wait -= dt
+		if fps_wait <= 0.0:
+			fps_acc += 1.0 / maxf(dt, 0.001)
+			fps_n += 1
+			if fps_n >= 240:
+				if fps_acc / fps_n < 50.0:
+					q_level += 1
+					apply_quality()
+				fps_acc = 0.0
+				fps_n = 0
+				fps_wait = 2.0
 	if say_t > 0.0:
 		say_t -= dt
 		if say_t <= 0.0:
@@ -352,6 +425,8 @@ func _tick_play(dt: float) -> void:
 		on_ground = true
 		jumps = 0
 	player.anim_tick(dt, moving)
+	if player.blob.visible:
+		player.blob.position.y = (gy - player.position.y) / player.scale.y + 0.02 * player.base_len
 	# ---- bite ----
 	bite_cd -= dt
 	inv -= dt
@@ -434,9 +509,15 @@ func _update_camera(dt: float) -> void:
 # =====================================================================
 # Wild creatures
 func spawn_mob(kind: String, size: float, pos: Vector3, swarm := false) -> Mob:
-	var m := Mob.new()
-	add_child(m)
-	m.setup_model("res://assets/bugs/%s.glb" % kind)
+	var m: Mob
+	if mob_pool.has(kind) and mob_pool[kind].size() > 0:
+		m = mob_pool[kind].pop_back()
+	else:
+		m = Mob.new()
+		add_child(m)
+		m.setup_model("res://assets/bugs/%s.glb" % kind, ["idle", "move", "fly"])
+	m.reset()
+	m.blob.visible = q_level >= 2
 	m.kind = kind
 	m.swarm = swarm
 	m.fly = kind == "fly"
@@ -461,7 +542,14 @@ func spawn_mob(kind: String, size: float, pos: Vector3, swarm := false) -> Mob:
 
 func drop_mob(m: Mob) -> void:
 	mobs.erase(m)
-	m.queue_free()
+	if m == boss:
+		return
+	m.alive = false
+	m.visible = false
+	m.set_anim(false)
+	if not mob_pool.has(m.kind):
+		mob_pool[m.kind] = []
+	mob_pool[m.kind].append(m)
 
 func hit_mob(m: Mob, dmg: float) -> void:
 	if not m.alive:
@@ -532,7 +620,9 @@ func _mobs_tick(dt: float) -> void:
 		var gy := terrain.height(m.position.x, m.position.z)
 		m.position.y = gy + (m.size * 1.2 + sin(Time.get_ticks_msec() * 0.004 + m.wander) * 0.2 * m.size if m.fly else 0.0)
 		m.face_towards(v, dt, 8.0)
-		if not m.fly:
+		var seen: bool = cam.is_position_in_frustum(m.position + Vector3(0, m.size * 0.5, 0)) or dist < m.radius * 4.0
+		m.set_anim(seen)
+		if seen and not m.fly:
 			m.anim_tick(dt, v.length() > 0.2)
 		# contact
 		if dist < pr + m.radius:
@@ -658,10 +748,10 @@ func open_cards() -> void:
 		var l: int = card_opts[i][1]
 		var C: Dictionary = CARDS[k]
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(240, 230)
-		b.text = "%s\n%s\n\n%s" % [C.name, "NEW" if l == 1 else "Level %d" % l, card_desc(k, l)]
+		b.custom_minimum_size = Vector2(250, 150)
+		b.text = "%s  %s\n%s" % [C.name, "NEW" if l == 1 else "Lv %d" % l, card_desc(k, l)]
 		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		b.add_theme_font_size_override("font_size", 20)
+		b.add_theme_font_size_override("font_size", 18)
 		for cn in ["font_color", "font_hover_color", "font_pressed_color"]:
 			b.add_theme_color_override(cn, Color.WHITE)
 		var col := Color(1.0, 0.62, 0.25) if C.pw else Color(0.3, 0.72, 1.0)
@@ -803,15 +893,8 @@ func _powers(dt: float) -> void:
 					break
 				used.append(t)
 				var ball := MeshInstance3D.new()
-				var sm := SphereMesh.new()
-				sm.radius = 0.16
-				sm.height = 0.32
-				var vm := StandardMaterial3D.new()
-				vm.albedo_color = Color(0.6, 1.0, 0.35)
-				vm.emission_enabled = true
-				vm.emission = Color(0.4, 0.9, 0.2)
-				sm.material = vm
-				ball.mesh = sm
+				ball.mesh = _venom_mesh
+				ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				ball.scale = Vector3.ONE * s
 				add_child(ball)
 				ball.global_position = center
@@ -852,14 +935,20 @@ func start_boss() -> void:
 	boss = Mob.new()
 	add_child(boss)
 	boss.setup_model("res://assets/bosses/loki.glb")
-	var L := maxf(30.0, psize * BODY * 1.6)
+	# Loki is about one and a half times the footprint of a full-grown Titan (Pip coils up, so his footprint is about half his length)
+	var L := maxf(30.0, psize * BODY * 0.8 * 1.6)
 	boss.set_size(L)
 	boss.size = L
 	boss.radius = L * 0.32
 	boss.max_hp = dmg_base() * 48.0
 	boss.hp = boss.max_hp
-	var a := cam_yaw
-	boss.position = player.position + Vector3(sin(a), 0, cos(a)) * (L * 1.4 + 10.0)
+	# he walks in from the side so you can see him coming
+	var a := cam_yaw + PI * 0.5
+	boss.position = player.position + Vector3(sin(a), 0, cos(a)) * (L * 0.9 + psize * 2.0)
+	if Vector2(boss.position.x, boss.position.z).length() > WORLD_R - L * 0.5:
+		boss.position = player.position - Vector3(sin(a), 0, cos(a)) * (L * 0.9 + psize * 2.0)
+	boss.face_towards(player.position - boss.position, 1.0, 100.0)
+	boss.blob.visible = q_level >= 2
 	boss.position.y = terrain.height(boss.position.x, boss.position.z)
 	boss.speed = player_speed() * 0.8
 	mobs.append(boss)
@@ -973,16 +1062,12 @@ func _boss_hurt(dmg: float) -> void:
 # Effects
 func ring(at: Vector3, col: Color, r: float) -> void:
 	var mi := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.9
-	tm.outer_radius = 1.0
-	tm.rings = 40
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.albedo_color = col
-	tm.material = m
-	mi.mesh = tm
+	mi.mesh = _ring_mesh
+	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	mi.global_position = at + Vector3(0, 0.2, 0)
@@ -998,16 +1083,14 @@ func burst(at: Vector3, col: Color, n: int, sc: float) -> void:
 	p.amount = maxi(4, n)
 	p.lifetime = 0.6
 	p.explosiveness = 0.95
-	var bm := SphereMesh.new()
-	bm.radius = 0.08
-	bm.height = 0.16
-	bm.radial_segments = 4
-	bm.rings = 2
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.albedo_color = col
-	bm.material = m
-	p.mesh = bm
+	var ck := col.to_html()
+	if not _burst_mats.has(ck):
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = col
+		_burst_mats[ck] = m
+	p.mesh = _burst_mesh
+	p.material_override = _burst_mats[ck]
 	p.direction = Vector3.UP
 	p.spread = 70.0
 	p.initial_velocity_min = 2.0 * sc
@@ -1149,6 +1232,16 @@ func _build_ui() -> void:
 	lbl_fps = _label("", 16, Color(0.8, 1, 0.8))
 	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	rbox.add_child(lbl_fps)
+	lbl_stats = _label("", 13, Color(0.85, 1, 0.85))
+	lbl_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_stats.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	lbl_stats.offset_left = 16
+	lbl_stats.offset_top = -52
+	lbl_stats.offset_right = 600
+	lbl_stats.offset_bottom = -8
+	lbl_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	lbl_stats.visible = false
+	root.add_child(lbl_stats)
 	var menu_btn := _button("Menu", 18, Color(0.85, 0.85, 0.8))
 	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	menu_btn.pressed.connect(_show_menu)
@@ -1156,7 +1249,7 @@ func _build_ui() -> void:
 
 	lbl_say = _label("", 26)
 	lbl_say.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	lbl_say.offset_top = 150
+	lbl_say.offset_top = 196
 	lbl_say.offset_left = -420
 	lbl_say.offset_right = 420
 	lbl_say.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1167,7 +1260,7 @@ func _build_ui() -> void:
 	# boss bar
 	boss_panel = VBoxContainer.new()
 	boss_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	boss_panel.offset_top = 110
+	boss_panel.offset_top = 132
 	boss_panel.offset_left = -300
 	boss_panel.offset_right = 300
 	boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1221,8 +1314,8 @@ func _build_ui() -> void:
 	menu_panel.set_anchors_preset(Control.PRESET_CENTER)
 	menu_panel.offset_left = -300
 	menu_panel.offset_right = 300
-	menu_panel.offset_top = -230
-	menu_panel.offset_bottom = 230
+	menu_panel.offset_top = -260
+	menu_panel.offset_bottom = 260
 	menu_panel.add_theme_stylebox_override("panel", _box(Color(0.04, 0.1, 0.06, 0.9), Color(1, 0.81, 0.25, 0.6), 3, 26))
 	root.add_child(menu_panel)
 	var mv := VBoxContainer.new()
@@ -1250,15 +1343,30 @@ func _build_ui() -> void:
 	var b4 := _button("Skip to the Loki boss", 22, Color(1.0, 0.45, 0.4))
 	b4.pressed.connect(func(): start_game(MAXLVL))
 	mv.add_child(b4)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	mv.add_child(row)
+	btn_quality = _button("", 18, Color(0.75, 0.82, 0.95))
+	btn_quality.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_quality.pressed.connect(_cycle_quality)
+	row.add_child(btn_quality)
+	var bs := _button("Show stats", 18, Color(0.75, 0.82, 0.95))
+	bs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bs.pressed.connect(func():
+		show_stats = not show_stats
+		lbl_stats.visible = show_stats
+		bs.text = "Hide stats" if show_stats else "Show stats")
+	row.add_child(bs)
 
 	# ---- cards ----
 	cards_panel = VBoxContainer.new()
 	cards_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	cards_panel.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards_panel.add_theme_constant_override("separation", 18)
+	cards_panel.offset_bottom = -26
+	cards_panel.alignment = BoxContainer.ALIGNMENT_END
+	cards_panel.add_theme_constant_override("separation", 10)
 	cards_panel.visible = false
 	root.add_child(cards_panel)
-	cards_title = _label("", 34, Color(1, 0.84, 0.28))
+	cards_title = _label("", 28, Color(1, 0.84, 0.28))
 	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cards_panel.add_child(cards_title)
 	cards_row = HBoxContainer.new()
@@ -1289,6 +1397,46 @@ func _build_ui() -> void:
 	var again := _button("Back to menu", 24)
 	again.pressed.connect(_show_menu)
 	ev.add_child(again)
+
+# =====================================================================
+# Graphics quality
+func apply_quality() -> void:
+	var vp := get_viewport()
+	var q := q_level
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = [0.9, 0.75, 0.6][q]
+	vp.msaa_3d = Viewport.MSAA_2X if q == 0 else Viewport.MSAA_DISABLED
+	sun.shadow_enabled = q < 2
+	nature.set_shadows(q < 2)
+	nature.set_vis_mul([1.0, 0.85, 0.6][q])
+	RenderingServer.directional_shadow_atlas_set_size(2048 if q == 0 else 1024, true)
+	player.blob.visible = q >= 2
+	for m in mobs:
+		m.blob.visible = q >= 2
+	if btn_quality:
+		btn_quality.text = "Graphics: %s" % ("Auto (%s)" % ["High", "Medium", "Low"][q] if quality_mode == "auto" else quality_mode.capitalize())
+	_save_settings()
+
+func _cycle_quality() -> void:
+	var order := ["auto", "high", "medium", "low"]
+	quality_mode = order[(order.find(quality_mode) + 1) % order.size()]
+	q_level = {"auto": 1, "high": 0, "medium": 1, "low": 2}[quality_mode]
+	fps_n = 0
+	fps_acc = 0.0
+	fps_wait = 4.0
+	apply_quality()
+
+func _load_settings() -> void:
+	var cf := ConfigFile.new()
+	if cf.load("user://settings.cfg") == OK:
+		quality_mode = cf.get_value("gfx", "mode", "auto")
+		q_level = cf.get_value("gfx", "level", 1)
+
+func _save_settings() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("gfx", "mode", quality_mode)
+	cf.set_value("gfx", "level", q_level)
+	cf.save("user://settings.cfg")
 
 func _show_menu() -> void:
 	state = "menu"
@@ -1371,7 +1519,9 @@ func _autotest() -> void:
 	var shot := func(nm: String):
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("/tmp/tt_%s.png" % nm)
-		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " orbs=", orbs.size(), " lvl=", lvl + 1)
+		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " orbs=", orbs.size(), " lvl=", lvl + 1, " draws=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME), " ktris=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000)
+	show_stats = true
+	lbl_stats.visible = true
 	await get_tree().create_timer(2.0).timeout
 	await shot.call("menu")
 	start_game(1)

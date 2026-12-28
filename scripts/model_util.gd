@@ -30,7 +30,17 @@ static func aabb_of(root: Node3D) -> AABB:
 		var n: Node = it[0]
 		var t: Transform3D = it[1]
 		if n is MeshInstance3D and n.mesh:
-			var b: AABB = t * n.mesh.get_aabb()
+			var xf := t
+			# skinned meshes are drawn through their bones, which can scale them (Loki's are 0.31x)
+			var mi := n as MeshInstance3D
+			if mi.skin and mi.skin.get_bind_count() > 0 and mi.get_parent() is Skeleton3D:
+				var sk := mi.get_parent() as Skeleton3D
+				var bi := mi.skin.get_bind_bone(0)
+				if bi < 0:
+					bi = sk.find_bone(mi.skin.get_bind_name(0))
+				if bi >= 0:
+					xf = t * mi.transform.affine_inverse() * sk.get_bone_global_rest(bi) * mi.skin.get_bind_pose(0)
+			var b: AABB = xf * n.mesh.get_aabb()
 			if first:
 				out = b
 				first = false
@@ -77,3 +87,29 @@ static func loop_anims(ap: AnimationPlayer, names: Array) -> void:
 	for nm in names:
 		if ap.has_animation(nm):
 			ap.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
+
+static var _shared_mats := {}
+
+## Whole model squashed into one mesh with one material, for nature packs that share a single palette texture.
+## One surface means one draw call per batch instead of one per material.
+static func merged_mesh(root: Node3D) -> Mesh:
+	var parts := mesh_parts(root)
+	var st := SurfaceTool.new()
+	var mat: Material = null
+	for p in parts:
+		var m: Mesh = p[0]
+		for si in m.get_surface_count():
+			if mat == null:
+				mat = m.surface_get_material(si)
+			st.append_from(m, si, p[1])
+	var out := st.commit()
+	if mat is BaseMaterial3D:
+		var key: Variant = mat.albedo_texture
+		if not _shared_mats.has(key):
+			var sm: BaseMaterial3D = mat.duplicate()
+			sm.cull_mode = BaseMaterial3D.CULL_BACK if false else sm.cull_mode
+			_shared_mats[key] = sm
+		mat = _shared_mats[key]
+	if out.get_surface_count() > 0:
+		out.surface_set_material(0, mat)
+	return out

@@ -18,6 +18,21 @@ var spike_t := 0.0
 var flash := 0.0
 var fly := false
 
+func reset() -> void:
+	alive = true
+	swarm = false
+	danger = false
+	atk = 0.0
+	stun = 0.0
+	knock = Vector3.ZERO
+	spike_t = 0.0
+	flash = 0.0
+	action_left = 0.0
+	cur_anim = ""
+	visible = true
+	set_anim(true)
+	play("idle")
+
 func hit(dmg: float) -> bool:
 	if not alive:
 		return false

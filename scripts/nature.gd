@@ -1,61 +1,148 @@
-## Scatters the Forest nature pack with MultiMesh, which draws thousands of plants cheaply.
+## Scatters a world's nature pack in three rings, like the web game: normal-sized plants in the middle,
+## bigger ones in the middle ring and giant ones at the edge, so the world still fits when you are huge.
+## Everything is drawn with MultiMesh, cut into map squares so the phone only draws what the camera can see,
+## and small things stop drawing once they are too far away to notice.
 class_name Nature
 extends Node3D
 
-const DIR := "res://assets/nature/forest/"
 var obstacles: Array = []   # Vector3(x, z, radius)
+var _groups: Array = []      # [MultiMeshInstance3D, base visibility distance]
+var vis_mul := 1.0
 
-# name, count, min size, max size, blocks movement, sized by height (else width)
-const DEFS := [
-	["round_oak", 70, 9.0, 18.0, true, true], ["tall_pine", 60, 11.0, 24.0, true, true],
-	["twisted_old_tree", 26, 8.0, 15.0, true, true], ["blossom_tree", 22, 7.0, 13.0, true, true],
-	["boulder", 60, 1.4, 4.5, true, false], ["mossy_rock", 50, 1.2, 3.8, true, false],
-	["pointy_rock", 22, 1.6, 4.0, true, true], ["flat_slab", 26, 1.2, 3.2, false, false],
-	["round_bush", 130, 0.8, 2.0, false, true], ["berry_bush", 70, 0.8, 1.8, false, true],
-	["fern", 520, 0.6, 1.4, false, true], ["grass_tuft", 1600, 0.35, 0.9, false, true],
-	["flowers_red", 170, 0.4, 0.8, false, true], ["flowers_yellow", 170, 0.4, 0.8, false, true],
-	["flowers_purple", 170, 0.4, 0.8, false, true], ["red_spotted", 60, 0.7, 2.4, false, true],
-	["tall_brown", 50, 0.9, 2.6, false, true], ["glowing_blue_cluster", 34, 0.6, 1.6, false, true],
-	["pebbles_1", 130, 0.5, 1.4, false, false], ["pebbles_2", 130, 0.5, 1.4, false, false],
-	["tree_stump", 32, 0.6, 1.4, false, true], ["hollow_log", 22, 3.0, 6.0, false, false],
-	["mossy_log", 22, 3.0, 6.0, false, false], ["tall_reeds", 90, 0.8, 1.8, false, true],
+# rings: inner radius, outer radius, size multiplier, share of each plant's count, map square size
+# trees grow more gently between rings than everything else (the web game: middle 14-30m, edge 40-90m)
+const TREE_K := [1.0, 1.8, 4.5]
+const RINGS := [
+	[0.0, 88.0, 1.0, 0.55, 44.0],
+	[85.0, 205.0, 3.2, 0.28, 100.0],
+	[200.0, 352.0, 8.0, 0.17, 240.0],
 ]
 
-func scatter(terrain: Terrain, rng: RandomNumberGenerator) -> void:
-	var R := terrain.radius - 22.0
-	for d in DEFS:
-		var root := ModelUtil.instance(DIR + d[0] + ".glb")
-		var bb := ModelUtil.aabb_of(root)
-		var parts := ModelUtil.mesh_parts(root)
+# Forest pack. name, count, min size, max size, blocks movement, sized by height (else width), seen up to (m, inner ring)
+const FOREST := [
+	["round_oak", 50, 9.0, 18.0, true, true, 0.0], ["tall_pine", 44, 11.0, 24.0, true, true, 0.0],
+	["twisted_old_tree", 20, 8.0, 15.0, true, true, 0.0], ["blossom_tree", 18, 7.0, 13.0, true, true, 0.0],
+	["boulder", 60, 1.4, 4.5, true, false, 120.0], ["mossy_rock", 50, 1.2, 3.8, true, false, 110.0],
+	["pointy_rock", 22, 1.6, 4.0, true, true, 120.0], ["flat_slab", 26, 1.2, 3.2, false, false, 70.0],
+	["round_bush", 130, 0.8, 2.0, false, true, 60.0], ["berry_bush", 70, 0.8, 1.8, false, true, 60.0],
+	["fern", 520, 0.6, 1.4, false, true, 42.0], ["grass_tuft", 1600, 0.35, 0.9, false, true, 30.0],
+	["flowers_red", 170, 0.4, 0.8, false, true, 32.0], ["flowers_yellow", 170, 0.4, 0.8, false, true, 32.0],
+	["flowers_purple", 170, 0.4, 0.8, false, true, 32.0], ["red_spotted", 60, 0.7, 2.4, false, true, 60.0],
+	["tall_brown", 50, 0.9, 2.6, false, true, 60.0], ["glowing_blue_cluster", 34, 0.6, 1.6, false, true, 50.0],
+	["pebbles_1", 130, 0.5, 1.4, false, false, 30.0], ["pebbles_2", 130, 0.5, 1.4, false, false, 30.0],
+	["tree_stump", 32, 0.6, 1.4, false, true, 55.0], ["hollow_log", 22, 3.0, 6.0, false, false, 80.0],
+	["mossy_log", 22, 3.0, 6.0, false, false, 80.0], ["tall_reeds", 90, 0.8, 1.8, false, true, 40.0],
+]
+
+# giant trees and boulders just past the edge, so the world never ends in empty space
+const EDGE := [["tall_pine", 60.0, 110.0, true], ["round_oak", 55.0, 95.0, true], ["boulder", 18.0, 40.0, false], ["twisted_old_tree", 50.0, 90.0, true]]
+
+func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/nature/forest/", defs: Array = FOREST, density := 1.0) -> void:
+	var R := terrain.radius
+	var info := {}
+	for d in defs:
+		info[d[0]] = _load(dir + d[0] + ".glb")
+	for d in defs:
+		var I: Dictionary = info[d[0]]
+		var bb: AABB = I.bb
+		var ref: float = maxf(bb.size.y if d[5] else maxf(bb.size.x, bb.size.z), 0.01)
+		for ri in RINGS.size():
+			var ring: Array = RINGS[ri]
+			var k: float = TREE_K[ri] if d[4] and d[5] and d[2] >= 7.0 else ring[2]
+			var n := int(round(d[1] * ring[3] * density))
+			var buckets := {}
+			var tries := 0
+			var placed := 0
+			while placed < n and tries < n * 6:
+				tries += 1
+				var a := rng.randf() * TAU
+				var r0: float = ring[0]
+				var r1: float = minf(ring[1], R - 8.0)
+				var r := sqrt(lerpf(r0 * r0 / (r1 * r1), 1.0, rng.randf())) * r1
+				var x := cos(a) * r
+				var z := sin(a) * r
+				# keep the start area clear of anything taller than grass
+				if r < 16.0 and d[6] > 30.0:
+					continue
+				if d[4] and r < 14.0:
+					continue
+				var s: float = rng.randf_range(d[2], d[3]) * k / ref
+				var t := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, terrain.height(x, z) - 0.05 * s * bb.size.y, z))
+				var key := Vector2i(floori(x / 60.0), floori(z / 60.0)) if ri == 0 and d[6] > 0.0 and d[6] <= 70.0 else Vector2i.ZERO
+				if not buckets.has(key):
+					buckets[key] = []
+				buckets[key].append(t)
+				placed += 1
+				if d[4]:
+					var w := maxf(bb.size.x, bb.size.z) * s
+					obstacles.append(Vector3(x, z, w * (0.16 if d[5] and d[0] != "pointy_rock" else 0.42)))
+			var vis: float = d[6] * k
+			var shadow: bool = d[3] * k > 1.5
+			for key in buckets:
+				_add(I.parts, buckets[key], vis, shadow)
+	# the giant edge ring
+	var edge_x: Array = []
+	for i in 70:
+		var e: Array = EDGE[i % EDGE.size()]
+		if not info.has(e[0]):
+			info[e[0]] = _load(dir + e[0] + ".glb")
+		var I: Dictionary = info[e[0]]
+		var bb: AABB = I.bb
+		var ref: float = maxf(bb.size.y if e[3] else maxf(bb.size.x, bb.size.z), 0.01)
+		var a := float(i) / 70.0 * TAU + rng.randf_range(-0.03, 0.03)
+		var r := R + rng.randf_range(4.0, 34.0)
+		var x := cos(a) * r
+		var z := sin(a) * r
+		var s: float = rng.randf_range(e[1], e[2]) / ref
+		edge_x.append([e[0], Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, terrain.height(x, z) - 0.05 * s * bb.size.y, z))])
+	var by_name := {}
+	for it in edge_x:
+		if not by_name.has(it[0]):
+			by_name[it[0]] = []
+		by_name[it[0]].append(it[1])
+	for nm in by_name:
+		_add(info[nm].parts, by_name[nm], 0.0, true)
+
+static var _mat: Material
+
+func _load(path: String) -> Dictionary:
+	# baked version: one mesh, one material, with levels of detail (made by tools/bake_nature.gd)
+	var baked := path.get_base_dir() + "/baked/" + path.get_file().get_basename() + ".res"
+	var mesh: Mesh
+	if ResourceLoader.exists(baked):
+		mesh = load(baked)
+		if _mat == null:
+			_mat = mesh.surface_get_material(0)
+		mesh.surface_set_material(0, _mat)
+	else:
+		var root := ModelUtil.instance(path)
+		mesh = ModelUtil.merged_mesh(root)
 		root.free()
-		var ref: float = bb.size.y if d[5] else maxf(bb.size.x, bb.size.z)
-		ref = maxf(ref, 0.01)
-		var xforms: Array[Transform3D] = []
-		var tries := 0
-		while xforms.size() < d[1] and tries < d[1] * 6:
-			tries += 1
-			var a := rng.randf() * TAU
-			var r := sqrt(rng.randf()) * R
-			var x := cos(a) * r
-			var z := sin(a) * r
-			if d[4] and r < 14.0:
-				continue
-			var s: float = rng.randf_range(d[2], d[3]) / ref
-			var t := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, terrain.height(x, z) - 0.05 * s * bb.size.y, z))
-			xforms.append(t)
-			if d[4]:
-				var w := maxf(bb.size.x, bb.size.z) * s
-				obstacles.append(Vector3(x, z, w * (0.16 if d[5] and d[0] != "pointy_rock" else 0.42)))
-		for p in parts:
-			var mm := MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.mesh = p[0]
-			mm.instance_count = xforms.size()
-			for i in xforms.size():
-				mm.set_instance_transform(i, xforms[i] * p[1])
-			var mmi := MultiMeshInstance3D.new()
-			mmi.multimesh = mm
-			# small plants don't need to cast shadows
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if d[3] > 1.5 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mmi.visibility_range_end = 0.0
-			add_child(mmi)
+	return {"bb": mesh.get_aabb(), "parts": [[mesh, Transform3D.IDENTITY]]}
+
+func _add(parts: Array, xforms: Array, vis: float, shadow: bool) -> void:
+	for p in parts:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = p[0]
+		mm.instance_count = xforms.size()
+		for i in xforms.size():
+			mm.set_instance_transform(i, xforms[i] * p[1])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.visibility_range_end = vis * vis_mul
+		mmi.visibility_range_end_margin = vis * 0.1
+		add_child(mmi)
+		_groups.append([mmi, vis, shadow])
+
+## Lower settings draw small plants over a shorter distance.
+func set_vis_mul(m: float) -> void:
+	vis_mul = m
+	for g in _groups:
+		g[0].visibility_range_end = g[1] * m
+
+func set_shadows(on: bool) -> void:
+	for g in _groups:
+		if g[2]:
+			g[0].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
