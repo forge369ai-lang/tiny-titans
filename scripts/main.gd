@@ -101,6 +101,8 @@ var home_arrows: HBoxContainer
 var bag_info: Label
 var bag_chests: HBoxContainer
 var bag_grid: GridContainer
+var bag_egg: Label
+var bag_hatch: Button
 
 # orbs
 var orbs: Array = []           # [pos: Vector3, val: float, pull: bool, sp: float, t: float]
@@ -2596,6 +2598,7 @@ func _hunt_end() -> void:
 		lines.append("You found a Common chest!")
 	if fresh.size() > 0:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
+	lines.append_array(_egg_lines())
 	end_body.text = "\n".join(lines)
 	_show("end")
 
@@ -2843,6 +2846,7 @@ func _run_over() -> void:
 		lines.append("Chests found: %s" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
 	if fresh.size() > 0:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
+	lines.append_array(_egg_lines())
 	end_body.text = "\n".join(lines)
 	_show("end")
 
@@ -2946,6 +2950,7 @@ func _bat_round_end(won: bool) -> void:
 func _bat_finish() -> void:
 	state = "dead"
 	var won: bool = bat.wins[0] > bat.wins[1]
+	Save.battle_result(won)
 	Sfx.play("win" if won else "lose", 0.0, 0.0)
 	var fresh: Array = []
 	var lines: Array = ["%d - %d" % [bat.wins[0], bat.wins[1]], "vs %s" % Data.SPECIES[bat.sp].name]
@@ -2964,6 +2969,7 @@ func _bat_finish() -> void:
 	if fresh.size() > 0:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
 	end_title.text = "Victory!" if won else "Defeated!"
+	lines.append_array(_egg_lines())
 	end_body.text = "\n".join(lines)
 	boss_panel.visible = false
 	_show("end")
@@ -3978,7 +3984,7 @@ func _build_bag() -> void:
 	bag_chests.add_theme_constant_override("separation", 8)
 	sc1.add_child(bag_chests)
 	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(1140, 330)
+	sc.custom_minimum_size = Vector2(1140, 270)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(sc)
 	bag_grid = GridContainer.new()
@@ -3991,6 +3997,21 @@ func _build_bag() -> void:
 	bag_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	bag_info.custom_minimum_size = Vector2(1100, 30)
 	v.add_child(bag_info)
+	var erow := HBoxContainer.new()
+	erow.alignment = BoxContainer.ALIGNMENT_CENTER
+	erow.add_theme_constant_override("separation", 12)
+	v.add_child(erow)
+	bag_egg = _label("", 15, Color(1, 0.88, 0.5))
+	bag_egg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bag_egg.custom_minimum_size = Vector2(860, 0)
+	erow.add_child(bag_egg)
+	bag_hatch = _button("Hatch the egg!", 18, Color(1, 0.84, 0.28))
+	bag_hatch.pressed.connect(func():
+		if Save.hatch():
+			Sfx.play("win", 0.0, 0.0)
+			bag_info.text = "Gryff hatched! A legendary griffin joins your team."
+			_refresh_bag())
+	erow.add_child(bag_hatch)
 	var done := _button("Close", 20, Color(0.85, 0.85, 0.8))
 	done.pressed.connect(_show_home)
 	v.add_child(done)
@@ -4002,6 +4023,13 @@ func _open_bag() -> void:
 
 func _refresh_bag() -> void:
 	lbl_dust.text = "Dust: %d" % Save.dust()
+	var fl: Array = []
+	for k in Data.FEATHERS:
+		fl.append(("[x] " if Save.feather_have(k) else "[ ] ") + Data.FEATHERS[k].name + (": " + Data.FEATHERS[k].goal if not Save.feather_have(k) else ""))
+	var e := Save.egg()
+	var head := "Golden Egg: Gryff hatched!" if Save.stat("hatched") > 0 else ("Golden Egg: ready to hatch!" if Save.can_hatch() else ("Golden Egg: play %d more games to hatch it" % (Data.EGG_GAMES - int(e.games)) if e.since else "Celestial Feathers: collect all 5 to find the Golden Egg"))
+	bag_egg.text = head + "\n" + "   ".join(fl)
+	bag_hatch.visible = Save.can_hatch()
 	for c in bag_chests.get_children():
 		c.queue_free()
 	var ch: Array = Save.chests()
@@ -4120,6 +4148,20 @@ func _build_end() -> void:
 	home.pressed.connect(func(): _go({}))
 	row.add_child(home)
 
+## Feathers and the golden egg: shown at the end of every game.
+func _egg_lines() -> Array:
+	var a := Save.after_game()
+	var out: Array = []
+	for k in a.fresh:
+		out.append("Celestial Feather: %s! (%d of 5)" % [Data.FEATHERS[k].name, a.count])
+	if a.egg_new:
+		out.append("The Golden Egg appeared! Something legendary is inside... play 3 more games.")
+	elif a.cracked and not a.ready:
+		out.append("The Golden Egg cracked a little (%d of %d games)." % [Save.egg().games, Data.EGG_GAMES])
+	if a.ready:
+		out.append("The Golden Egg is ready to hatch! Open your Bag.")
+	return out
+
 func _end(win: bool) -> void:
 	if state == "win" or state == "dead":
 		return
@@ -4167,6 +4209,7 @@ func _end(win: bool) -> void:
 	if found.size() > 0:
 		lines.append("Chests found: %s (open them in your Bag)" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
 	lines.append("Level %d  -  ate %d bugs  -  %s played" % [lvl + 1, eaten, mins])
+	lines.append_array(_egg_lines())
 	end_body.text = "\n".join(lines)
 	_show("end")
 

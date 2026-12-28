@@ -346,3 +346,67 @@ func set_best(k: String, v: int) -> bool:
 		save()
 		return true
 	return false
+
+# ---------------------------------------------------------------- feathers and the golden egg
+func feather_have(k: String) -> bool:
+	match k:
+		"forest": return stat("boss") >= 1
+		"wind": return stat("runner") >= 3000
+		"hunter": return stat("hunt") >= 400
+		"champion": return stat("streak") >= 2
+		"collector":
+			var n := 0
+			for sp in Data.ORDER:
+				if sp != "gryff" and _unlocked_real(sp):
+					n += 1
+			return n >= 5
+	return false
+
+func _unlocked_real(sp: String) -> bool:
+	var t := test_all
+	test_all = false
+	var r := is_unlocked(sp)
+	test_all = t
+	return r
+
+func feathers() -> Array:
+	return Data.FEATHERS.keys().filter(func(k): return feather_have(k))
+
+func egg() -> Dictionary:
+	if not p.has("egg"):
+		p.egg = {"since": false, "games": 0, "seen": []}
+	return p.egg
+
+func battle_result(won: bool) -> void:
+	p.stats.streakNow = stat("streakNow") + 1 if won else 0
+	p.stats.streak = maxi(stat("streak"), stat("streakNow"))
+	save()
+
+## Call when any game ends: counts towards hatching and reports feathers earned since last time.
+func after_game() -> Dictionary:
+	var e := egg()
+	var cracked := false
+	if e.since and stat("hatched") == 0 and int(e.games) < Data.EGG_GAMES:
+		e.games = int(e.games) + 1
+		cracked = true
+	var have := feathers()
+	var fresh: Array = have.filter(func(k): return not k in e.seen)
+	e.seen = have
+	var egg_new := false
+	if have.size() == Data.FEATHERS.size() and not e.since:
+		e.since = true
+		e.games = 0
+		egg_new = true
+	save()
+	return {"fresh": fresh, "count": have.size(), "egg_new": egg_new, "cracked": cracked, "ready": can_hatch()}
+
+func can_hatch() -> bool:
+	var e := egg()
+	return e.since and int(e.games) >= Data.EGG_GAMES and stat("hatched") == 0
+
+func hatch() -> bool:
+	if not can_hatch():
+		return false
+	p.stats.hatched = 1
+	save()
+	return true

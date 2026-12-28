@@ -278,3 +278,13 @@ const TIERS := [
 ]
 # the level (as shown on screen) where each next power orb appears
 const ORB_LEVELS := [3, 8, 14, 21, 29, 38, 48]
+
+# ---------------------------------------------------------------- celestial feathers and the golden egg (Gryff)
+const FEATHERS := {
+	"forest": {"name": "Forest Feather", "goal": "Beat Loki in Open World"},
+	"wind": {"name": "Wind Feather", "goal": "Score 3,000 in Endless Runner"},
+	"hunter": {"name": "Hunter Feather", "goal": "Score 400 in Bug Hunt"},
+	"champion": {"name": "Champion Feather", "goal": "Win 2 battles in a row"},
+	"collector": {"name": "Collector Feather", "goal": "Unlock 5 creatures"},
+}
+const EGG_GAMES := 3
