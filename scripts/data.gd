@@ -198,6 +198,13 @@ const SKILL_GOALS := {"pounce": ["world", 8], "groundpound": ["runner", 800], "b
 	"glide": ["runner", 1000], "web": ["hunt", 700], "nightvision": ["wins", 4]}
 const START_SKILLS := ["venom", "tailwhip", "megabite"]
 
+# ---------------------------------------------------------------- patterns and extras (web Lab)
+const PATTERNS := {"none": "Plain", "spots": "Spots", "speckles": "Speckles", "tiger": "Tiger stripes", "patches": "Patches"}
+const PATTERN_GOALS := {"speckles": ["wins", 2], "tiger": ["world", 25], "patches": ["hunt", 400]}
+const ADDONS := {"spikes": {"name": "Back spikes", "icon": "🦔"}, "horns": {"name": "Horns", "icon": "🦏"}, "crest": {"name": "Head crest", "icon": "👑"},
+	"wings": {"name": "Dragon wings", "icon": "🪽"}, "glow": {"name": "Glow", "icon": "✨"}}
+const ADDON_GOALS := {"spikes": ["world", 5], "horns": ["wins", 1], "crest": ["runner", 600], "wings": ["world", 35], "glow": ["runner", 2000]}
+
 # ---------------------------------------------------------------- artifacts and chests
 const RARITY := {
 	"common": {"name": "Common", "color": Color("5fd35f"), "dust": 5, "cost": 30},

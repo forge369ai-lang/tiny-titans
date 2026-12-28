@@ -191,6 +191,18 @@ func skill_unlocked(k: String) -> bool:
 	var g: Array = Data.SKILL_GOALS[k]
 	return stat(g[0]) >= int(g[1])
 
+func goal_met(goals: Dictionary, k: String) -> bool:
+	if test_all or not goals.has(k):
+		return true
+	var g: Array = goals[k]
+	return stat(g[0]) >= int(g[1])
+
+func set_look(sp: String, key: String, v) -> void:
+	var L: Dictionary = p.loadout.get(sp, {})
+	L[key] = v
+	p.loadout[sp] = L
+	save()
+
 func loadout(sp: String) -> Dictionary:
 	var L: Dictionary = p.loadout.get(sp, {})
 	var sk: Array = []
@@ -200,7 +212,15 @@ func loadout(sp: String) -> Dictionary:
 	var art: String = L.get("artifact", "")
 	if art != "" and not owns(art):
 		art = ""
-	return {"skills": sk.slice(0, 3), "artifact": art, "colors": L.get("colors", {}), "nick": L.get("nick", "")}
+	var pat: String = L.get("pattern", "none")
+	if not Data.PATTERNS.has(pat) or not goal_met(Data.PATTERN_GOALS, pat):
+		pat = "none"
+	var adds: Array = []
+	for a in L.get("addons", []):
+		if Data.ADDONS.has(a) and goal_met(Data.ADDON_GOALS, a):
+			adds.append(a)
+	return {"skills": sk.slice(0, 3), "artifact": art, "colors": L.get("colors", {}), "nick": L.get("nick", ""),
+		"pattern": pat, "pattern_size": float(L.get("pattern_size", 1.0)), "seed": int(L.get("seed", 1)), "addons": adds}
 
 func set_loadout(sp: String, skills: Array, art: String) -> void:
 	var L: Dictionary = p.loadout.get(sp, {})

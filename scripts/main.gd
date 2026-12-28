@@ -39,6 +39,7 @@ var bite_cd := 0.0
 var inv := 0.0
 var time_played := 0.0
 var cam_yaw := 0.0
+var cam_look := Vector3.ZERO
 var mobs: Array = []
 var pending_cards := 0
 var pw := {}      # auto-powers: spikes, bolt, shock, venom
@@ -314,7 +315,10 @@ func _build_world() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = look.amb
-	env.tonemap_exposure = 0.92
+	env.tonemap_exposure = 0.95
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 1.05
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
@@ -325,6 +329,14 @@ func _build_world() -> void:
 	we.environment = env
 	add_child(we)
 
+	# a cool rim light from behind, like the web, so creatures and plants stand out
+	var rim_l := DirectionalLight3D.new()
+	rim_l.rotation_degrees = Vector3(-30, 145, 0)
+	rim_l.light_color = Color("bfe8ff")
+	rim_l.light_energy = 0.35
+	rim_l.shadow_enabled = false
+	rim_l.light_specular = 0.2
+	add_child(rim_l)
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
 	sun.light_energy = look.sun_e
@@ -376,8 +388,10 @@ func _build_world() -> void:
 		nature.scatter_arena(terrain, r2, 9.5, "res://assets/nature/forest/", false)
 	elif pack_key == "forest":
 		nature.scatter(terrain, r2)
+		nature.scatter_near(terrain, r2, "res://assets/nature/forest/", "forest")
 	else:
 		nature.scatter(terrain, r2, "res://assets/nature/%s/" % pack_key, Data.PACKS[pack_key], 1.0, Data.EDGES[pack_key])
+		nature.scatter_near(terrain, r2, "res://assets/nature/%s/" % pack_key, pack_key)
 
 	# swaying grass around the player, like the web version
 	if mode != "runner":
@@ -490,7 +504,8 @@ func _make_player() -> void:
 	player = Creature.new()
 	add_child(player)
 	player.build(Save.active_species(), Save.active_skin())
-	player.apply_colors(Save.loadout(player.species).colors)
+	var LO := Save.loadout(player.species)
+	player.apply_colors(LO.colors, LO)
 	player.position = at
 	player.heading = yaw
 	player.rotation.y = yaw
@@ -846,7 +861,8 @@ func _update_camera(dt: float) -> void:
 	var z := cam_zoom()
 	var dist := (3.0 + s * 2.6) * z
 	var h := (1.3 + s * 1.7) * z
-	var focus := player.position + Vector3(0, s * 0.6, 0)
+	# same framing as the web: aim a little above the creature so you see out to the horizon
+	var focus := player.position + Vector3(0, (s - 1.0) * 0.35, 0)
 	if boss and boss.alive and state == "play":
 		focus = focus.lerp(boss.position + Vector3(0, boss_len * 0.2, 0), 0.3)
 		dist *= 1.15
@@ -889,10 +905,12 @@ func _update_camera(dt: float) -> void:
 	var gmin := terrain.height(target.x, target.z) + 1.0
 	target.y = maxf(target.y, gmin)
 	cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
-	cam.look_at(focus, Vector3.UP)
+	cam_look = cam_look.lerp(focus + Vector3(0, 0.8, 0), clampf(dt * 7.0, 0.0, 1.0))
+	cam.look_at(cam_look, Vector3.UP)
 	cam.far = 260.0 + s * 26.0
-	env.fog_depth_begin = (40.0 + s * 4.0) * z
-	env.fog_depth_end = (170.0 + s * 12.0) * z
+	# fog distances from the web version: soft haze that hides the far world
+	env.fog_depth_begin = lerpf(env.fog_depth_begin, (30.0 + s * 3.0) * z, clampf(dt * 2.0, 0.0, 1.0))
+	env.fog_depth_end = lerpf(env.fog_depth_end, (120.0 + s * 11.0) * z, clampf(dt * 2.0, 0.0, 1.0))
 	sun.directional_shadow_max_distance = 30.0 + s * 9.0
 
 ## Slide the camera in front of any tree, rock or mushroom it would otherwise sit inside.
@@ -3735,7 +3753,7 @@ func _build_home() -> void:
 	var tv := UIS.vbox(0)
 	tv.position = Vector2(26, 14)
 	root.add_child(tv)
-	var t1 := UIS.label("Tiny", 38, UIS.GOLD, true)
+	var t1 := UIS.label("Tiny", 38, UIS.LIME, true)
 	tv.add_child(t1)
 	var t2 := UIS.label("Titans", 76, Color("ffb52e"), true)
 	t2.add_theme_color_override("font_outline_color", Color("7a3f08"))
@@ -3771,7 +3789,7 @@ func _build_home() -> void:
 				_go({"mode": key}))
 		grid.add_child(card)
 	home_best = UIS.label("", 13, UIS.MUTED)
-	home_best.position = Vector2(26, 432)
+	home_best.position = Vector2(26, 450)
 	root.add_child(home_best)
 	# settings, top right
 	var gear := UIS.button("⚙️", "dark", 22)
@@ -4252,9 +4270,12 @@ func _build_lab() -> void:
 	el.add_child(lab_list_b)
 	var erc := _lab_column(er, false, 400)
 	erc.add_child(UIS.heading("2  Design it"))
-	var sub := UIS.hbox(6)
+	var sub := GridContainer.new()
+	sub.columns = 3
+	sub.add_theme_constant_override("h_separation", 6)
+	sub.add_theme_constant_override("v_separation", 6)
 	erc.add_child(sub)
-	for t in [["colours", "Colours"], ["skills", "Skills"], ["artifact", "Artifact"], ["name", "Nickname"]]:
+	for t in [["colours", "🎨 Colours"], ["pattern", "🐆 Pattern"], ["extras", "✨ Extras"], ["skills", "⚡ Skills"], ["artifact", "💎 Artifact"], ["name", "✏️ Nickname"]]:
 		var b := UIS.button(t[1], "dark", 14)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(func():
@@ -4503,7 +4524,7 @@ func _refresh_edit() -> void:
 				lab_design.add_child(UIS.heading("Skin", UIS.MUTED, 13))
 				lab_design.add_child(_skin_row(sp))
 			var cols: Dictionary = Save.loadout(sp).colors
-			for part in [["body", "Body"], ["belly", "Belly"], ["eyes", "Eyes"]]:
+			for part in [["body", "Body"], ["belly", "Belly"], ["pattern", "Pattern"], ["eyes", "Eyes"], ["accent", "Extras (spikes, horns, wings)"]]:
 				lab_design.add_child(UIS.heading(part[1], UIS.MUTED, 13))
 				var g := GridContainer.new()
 				g.columns = 9
@@ -4528,6 +4549,62 @@ func _refresh_edit() -> void:
 				_place_on_podium()
 				_refresh_edit())
 			lab_design.add_child(rs)
+		"pattern":
+			var LO := Save.loadout(sp)
+			lab_design.add_child(UIS.label("Lay a pattern over the body. Pick its colour in Colours.", 14, UIS.MUTED))
+			var g := GridContainer.new()
+			g.columns = 2
+			g.add_theme_constant_override("h_separation", 6)
+			g.add_theme_constant_override("v_separation", 6)
+			for k in Data.PATTERNS:
+				var ok := Save.goal_met(Data.PATTERN_GOALS, k)
+				var b := UIS.button(("" if ok else "🔒 ") + Data.PATTERNS[k], "gold" if LO.pattern == k else "dark", 14)
+				b.custom_minimum_size = Vector2(0, 42)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.pressed.connect(func():
+					if not ok:
+						lab_toast("%s: %s" % [Data.PATTERNS[k], Data.goal_line(Data.PATTERN_GOALS[k])])
+						return
+					Save.set_look(sp, "pattern", k)
+					_restyle())
+				g.add_child(b)
+			lab_design.add_child(g)
+			lab_design.add_child(UIS.heading("Size", UIS.MUTED, 13))
+			var sr := UIS.hbox(6)
+			for z in [[0.7, "Small"], [1.0, "Medium"], [1.4, "Big"]]:
+				var b := UIS.button(z[1], "gold" if absf(LO.pattern_size - z[0]) < 0.05 else "dark", 14)
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.pressed.connect(func():
+					Save.set_look(sp, "pattern_size", z[0])
+					_restyle())
+				sr.add_child(b)
+			lab_design.add_child(sr)
+			var sh := UIS.button("🔀  Shuffle the pattern", "dark", 15)
+			sh.pressed.connect(func():
+				Save.set_look(sp, "seed", randi() % 100000 + 1)
+				_restyle())
+			lab_design.add_child(sh)
+		"extras":
+			var LO := Save.loadout(sp)
+			lab_design.add_child(UIS.label("Add extras. Pick their colour in Colours.", 14, UIS.MUTED))
+			for k in Data.ADDONS:
+				var ok := Save.goal_met(Data.ADDON_GOALS, k)
+				var on: bool = k in LO.addons
+				var b := UIS.button("%s  %s%s" % [Data.ADDONS[k].icon if ok else "🔒", Data.ADDONS[k].name, "  ✓" if on else ""], "gold" if on else "dark", 15)
+				b.custom_minimum_size = Vector2(0, 42)
+				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				b.pressed.connect(func():
+					if not ok:
+						lab_toast("%s: %s" % [Data.ADDONS[k].name, Data.goal_line(Data.ADDON_GOALS[k])])
+						return
+					var cur: Array = Save.loadout(sp).addons.duplicate()
+					if k in cur:
+						cur.erase(k)
+					else:
+						cur.append(k)
+					Save.set_look(sp, "addons", cur)
+					_restyle())
+				lab_design.add_child(b)
 		"skills":
 			lab_design.add_child(UIS.label("Pick 3 skills (%d picked)" % lab_pick.size(), 14, UIS.MUTED))
 			var g := GridContainer.new()
@@ -4609,6 +4686,13 @@ func _refresh_edit() -> void:
 		sv.add_child(UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 6.0))
 		sh.add_child(sv)
 	lab_stats_box.add_child(sh)
+
+## Rebuild the creature with its new look and keep it on the podium.
+func _restyle() -> void:
+	_make_player()
+	_place_on_podium()
+	player.act("happy")
+	_refresh_edit()
 
 func _set_color(part: String, hx: String) -> void:
 	var sp := player.species
@@ -5193,6 +5277,25 @@ func _autotest() -> void:
 	_refresh_edit()
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("lab")
+	var sp0 := player.species
+	for spx in [sp0, "fox", "gecko"]:
+		Save.set_active(spx, "")
+		Save.set_look(spx, "addons", ["spikes", "horns", "wings", "crest"])
+		Save.set_look(spx, "pattern", ["spots", "tiger", "patches"][["fox", "gecko"].find(spx) + 1])
+		Save.set_colors(spx, {"pattern": "#2a1a10", "accent": "#e0403a"})
+		_make_player()
+		_place_on_podium()
+		lab_sub = "extras" if spx == sp0 else "pattern"
+		_open_lab_tab("edit")
+		await get_tree().create_timer(0.8).timeout
+		await shot.call("extras_" + spx)
+	for spx in [sp0, "fox", "gecko"]:
+		Save.set_look(spx, "addons", [])
+		Save.set_look(spx, "pattern", "none")
+		Save.set_colors(spx, {})
+	Save.set_active(sp0, "")
+	_make_player()
+	_place_on_podium()
 	_open_bag()
 	_open_chest(0)
 	await get_tree().create_timer(0.5).timeout

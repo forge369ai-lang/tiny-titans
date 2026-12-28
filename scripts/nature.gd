@@ -108,6 +108,121 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 	for nm in by_name:
 		_add(info[nm].parts, by_name[nm], 0.0, true)
 
+# what grows close around you in each world (the web's world looks): [names], weights match the web
+const NEAR := {
+	"forest": {"mush": ["red_spotted", "red_spotted", "tall_brown", "glowing_blue_cluster"], "fern": ["fern", "fern", "fern", "grass_tuft", "tall_reeds", "tree_stump"],
+		"rocks": ["boulder", "boulder", "mossy_rock", "mossy_rock", "pointy_rock", "flat_slab"], "log": ["hollow_log", "mossy_log"], "bush": ["round_bush", "berry_bush", "fern"],
+		"flowers": ["flowers_red", "flowers_yellow", "flowers_purple"]},
+	"safari": {"mush": ["termite_mound", "termite_mound", "red_outcrop", "dry_bush", "watering_hole_reeds"], "fern": ["short_grass", "tall_grass", "wild_aloe", "dead_log"],
+		"rocks": ["red_boulder", "red_boulder", "red_outcrop", "red_slab"], "log": ["dead_log"], "bush": ["dry_bush", "tall_grass", "wild_aloe"], "flowers": ["sun_daisies", "coral_flowers"]},
+	"amazon": {"mush": ["huge_leaves", "banana_plant", "scarlet_bromeliad", "purple_orchid"], "fern": ["rainforest_fern", "rainforest_fern", "jungle_rosette", "river_grass", "giant_lily_pad"],
+		"rocks": ["mossy_rock", "mossy_rock", "mossy_slab"], "log": ["fallen_mossy_log"], "bush": ["huge_leaves", "banana_plant", "rainforest_fern"], "flowers": ["scarlet_bromeliad", "purple_orchid"]},
+	"desert": {"mush": ["round_cactus", "prickly_pear", "agave", "skull_rock"], "fern": ["dry_shrub", "dry_shrub", "tumbleweed", "agave", "round_cactus"],
+		"rocks": ["desert_boulders", "desert_boulders", "low_dune", "skull_rock"], "log": [], "bush": ["dry_shrub", "tumbleweed", "prickly_pear"], "flowers": ["round_cactus", "agave"]},
+	"ice": {"mush": ["glowing_crystal_cluster", "glowing_frost_shards", "icicle_cluster", "snowman"], "fern": ["glowing_frost_shards", "ice_chunk", "snow_slab", "ice_floes"],
+		"rocks": ["snow_boulder", "snow_boulder", "snow_rock_pile", "ice_chunk", "snow_drift"], "log": [], "bush": ["snow_mound", "snow_slab", "glowing_frost_shards"], "flowers": ["glowing_frost_shards"]},
+}
+
+## The close-in world from the web version: big mushrooms, rocks, logs and ferns all round the start,
+## with bushes gathered at their feet and patches of flowers, so you feel small in a big place.
+func scatter_near(terrain: Terrain, rng: RandomNumberGenerator, dir: String, key: String) -> void:
+	var F: Dictionary = NEAR.get(key, NEAR.forest)
+	var R1 := minf(88.0, terrain.radius - 8.0)
+	var items := {}
+	var info := {}
+	var near_obs: Array = []
+	var place := func(r: float) -> Vector2:
+		for k in 40:
+			var a := rng.randf() * TAU
+			var d := sqrt(rng.randf()) * (R1 - 4.0)
+			var p := Vector2(cos(a) * d, sin(a) * d)
+			if p.length() < 6.0:
+				continue
+			var ok := true
+			for o in near_obs:
+				if Vector2(o.x, o.y).distance_to(p) < o.z + r + 1.5:
+					ok = false
+					break
+			if ok:
+				return p
+		return Vector2.INF
+	var add := func(nm: String, p: Vector2, size: float, by: String, block: float, cam := true) -> void:
+		if not info.has(nm):
+			if not ResourceLoader.exists(dir + nm + ".glb"):
+				return
+			info[nm] = _load(dir + nm + ".glb")
+		var bb: AABB = info[nm].bb
+		var ref: float = maxf(0.01, bb.size.y if by == "h" else (maxf(bb.size.x, bb.size.z) if by == "w" else maxf(bb.size.y, maxf(bb.size.x, bb.size.z))))
+		var sc := size / ref
+		var gy := terrain.height(p.x, p.y)
+		var t := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sc), Vector3(p.x, gy - 0.05 * sc * bb.size.y, p.y))
+		if not items.has(nm):
+			items[nm] = []
+		items[nm].append(t)
+		if block > 0.0:
+			obstacles.append(Vector3(p.x, p.y, block))
+			near_obs.append(Vector3(p.x, p.y, block))
+		if cam and sc * bb.size.y > 2.0:
+			canopies.append(Vector4(p.x, p.y, maxf(bb.size.x, bb.size.z) * sc * 0.5, gy + bb.size.y * sc))
+	var pick := func(arr: Array) -> String:
+		return arr[rng.randi() % arr.size()]
+	# rocks
+	for i in 34:
+		var s := rng.randf_range(0.6, 1.8) if rng.randf() < 0.7 else rng.randf_range(2.5, 5.0)
+		var p: Vector2 = place.call(s)
+		if p != Vector2.INF:
+			add.call(pick.call(F.rocks), p, s * 2.1, "w", s * 0.95)
+	# mushrooms (or the world's tall plants)
+	for i in 30:
+		var s := rng.randf_range(1.2, 6.0)
+		var p: Vector2 = place.call(s * 0.3)
+		if p != Vector2.INF:
+			add.call(pick.call(F.mush), p, s * 1.45 * rng.randf_range(0.9, 1.1), "h", s * 0.22)
+	# logs
+	if not F.log.is_empty():
+		for i in 16:
+			var p: Vector2 = place.call(1.5)
+			if p != Vector2.INF:
+				add.call(pick.call(F.log), p, rng.randf_range(3.0, 9.0), "w", 0.0, false)
+	# big ferns
+	for i in 90:
+		var p: Vector2 = place.call(0.3)
+		if p != Vector2.INF:
+			add.call(pick.call(F.fern), p, rng.randf_range(0.8, 3.0) * 1.4 * rng.randf_range(0.85, 1.15), "m", 0.0, false)
+	# undergrowth round the rocks and mushrooms
+	for o in near_obs.duplicate():
+		if rng.randf() < 0.45:
+			continue
+		for k in 1 + rng.randi() % 3:
+			var a := rng.randf() * TAU
+			var r: float = o.z + rng.randf_range(0.6, 1.6)
+			var p := Vector2(o.x + cos(a) * r, o.y + sin(a) * r)
+			add.call(pick.call(F.bush), p, rng.randf_range(0.6, 1.2) * 1.3, "m", 0.0, false)
+	# flower patches in the open
+	for i in 45:
+		var a := rng.randf() * TAU
+		var d := sqrt(rng.randf()) * (R1 - 4.0)
+		if d < 5.0:
+			continue
+		var c := Vector2(cos(a) * d, sin(a) * d)
+		for k in 5:
+			var p := c + Vector2(rng.randf_range(-3, 3), rng.randf_range(-3, 3))
+			var hit := false
+			for o in near_obs:
+				if Vector2(o.x, o.y).distance_to(p) < o.z + 0.5:
+					hit = true
+					break
+			if not hit:
+				add.call(pick.call(F.flowers), p, rng.randf_range(0.8, 1.3) * 0.6, "m", 0.0, false)
+	for nm in items:
+		var bb: AABB = info[nm].bb
+		var big := false
+		for t in items[nm]:
+			if t.basis.get_scale().y * bb.size.y > 1.6:
+				big = true
+				break
+		_add(info[nm].parts, items[nm], 110.0 if big else 55.0, big)
+
 static var _mats := {}
 
 func _load(path: String) -> Dictionary:
