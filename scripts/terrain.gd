@@ -12,8 +12,10 @@ func _init(r: float = 360.0) -> void:
 	noise.frequency = 0.0045
 	noise.fractal_octaves = 3
 
+var calm := 1.0   # arenas use a flatter floor
+
 func height(x: float, z: float) -> float:
-	var h := noise.get_noise_2d(x, z) * 7.0
+	var h := noise.get_noise_2d(x, z) * 7.0 * calm
 	var d := Vector2(x, z).length()
 	# gentle bowl near the middle so the start area is flat, hills further out, a rim at the edge
 	h *= clampf(d / 40.0, 0.25, 1.0)

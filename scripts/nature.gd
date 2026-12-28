@@ -157,7 +157,7 @@ func set_shadows(on: bool) -> void:
 			g[0].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 ## A small round arena (Bug Hunt, Battles): a few things inside, a ring of trees and bushes around the edge.
-func scatter_arena(terrain: Terrain, rng: RandomNumberGenerator, R: float, dir := "res://assets/nature/forest/") -> void:
+func scatter_arena(terrain: Terrain, rng: RandomNumberGenerator, R: float, dir := "res://assets/nature/forest/", inside := true) -> void:
 	var items := {}   # name -> transforms
 	var info := {}
 	var place := func(nm: String, x: float, z: float, sz: float, by_h: bool, blocks: float, cam := true):
@@ -190,41 +190,47 @@ func scatter_arena(terrain: Terrain, rng: RandomNumberGenerator, R: float, dir :
 			if ok:
 				return p
 		return Vector2(rng.randf_range(-8, 8), rng.randf_range(-8, 8))
-	for i in 15:
+	for i in (15 if inside else 0):
 		var s := rng.randf_range(0.7, 1.5)
 		var p: Vector2 = free.call(s)
 		place.call(["boulder", "mossy_rock"][i % 2], p.x, p.y, s * 1.6, false, s * 0.95)
-	for i in 10:
+	for i in (10 if inside else 0):
 		var s := rng.randf_range(1.2, 2.2)
 		var p: Vector2 = free.call(s * 0.4)
 		place.call(["red_spotted", "tall_brown"][i % 2], p.x, p.y, s * 1.3, true, s * 0.25)
-	for i in 6:
+	for i in (6 if inside else 0):
 		var p: Vector2 = free.call(1.5)
 		place.call(["hollow_log", "mossy_log"][i % 2], p.x, p.y, rng.randf_range(3.0, 5.0), false, 0.0)
-	for i in 36:
+	for i in (36 if inside else 0):
 		var p: Vector2 = free.call(0.4)
 		place.call("fern", p.x, p.y, rng.randf_range(0.8, 1.5), true, 0.0)
-	for i in 16:
+	for i in (16 if inside else 0):
 		var p: Vector2 = free.call(0.8)
 		place.call(["round_bush", "berry_bush"][i % 2], p.x, p.y, rng.randf_range(0.6, 1.1), true, 0.0)
-	for i in 24:
+	for i in (24 if inside else 0):
 		var p: Vector2 = free.call(0.3)
 		place.call(["flowers_red", "flowers_yellow", "flowers_purple"][i % 3], p.x, p.y, rng.randf_range(0.5, 0.8), true, 0.0)
 	for i in 80:
 		var p: Vector2 = free.call(0.2)
 		place.call("grass_tuft", p.x, p.y, rng.randf_range(0.35, 0.7), true, 0.0)
 	# the edge: rocks and ferns just outside, trees further back
-	for i in 56:
+	if not inside:
+		# battle ring: a low wall of rocks, so the camera can look over it
+		for i in 28:
+			var a := float(i) / 28.0 * TAU
+			var r := R + rng.randf_range(0.8, 2.2)
+			place.call("boulder", cos(a) * r, sin(a) * r, rng.randf_range(1.0, 1.9), false, 0.0, false)
+	for i in (56 if inside else 0):
 		var a := float(i) / 56.0 * TAU
 		var r := R + rng.randf_range(0.6, 2.4)
 		place.call("boulder" if rng.randf() < 0.55 else "fern", cos(a) * r, sin(a) * r, rng.randf_range(1.6, 2.6), true, 0.0, false)
-	for i in 34:
-		var a := float(i) / 34.0 * TAU + rng.randf_range(-0.1, 0.1)
-		var r := R + rng.randf_range(5.0, 14.0)
+	for i in (34 if inside else 16):
+		var a := float(i) / (34.0 if inside else 16.0) * TAU + rng.randf_range(-0.1, 0.1)
+		var r := R + (rng.randf_range(5.0, 14.0) if inside else rng.randf_range(9.0, 16.0))
 		place.call(["round_oak", "tall_pine", "blossom_tree", "twisted_old_tree"][i % 4], cos(a) * r, sin(a) * r, rng.randf_range(7.0, 13.0), true, 0.0)
-	for i in 30:
+	for i in (30 if inside else 22):
 		var a := rng.randf() * TAU
-		var r := R + rng.randf_range(2.5, 9.0)
-		place.call("round_bush" if rng.randf() < 0.6 else "fern", cos(a) * r, sin(a) * r, rng.randf_range(1.0, 2.4), true, 0.0, false)
+		var r := R + (rng.randf_range(2.5, 9.0) if inside else rng.randf_range(3.0, 8.0))
+		place.call("round_bush" if rng.randf() < 0.6 or not inside else "fern", cos(a) * r, sin(a) * r, rng.randf_range(1.0, 2.4) if inside else rng.randf_range(0.9, 1.7), true, 0.0, false)
 	for nm in items:
 		_add(info[nm].parts, items[nm], 0.0, true)

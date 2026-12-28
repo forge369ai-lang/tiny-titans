@@ -81,6 +81,15 @@ var bound_r := WORLD_R          # how far you can walk
 var hunt := {}
 var hunt_birds: Array = []
 var lbl_goals: Label
+var run := {}
+var run_tiles: Array = []
+var run_items: Array = []
+var run_meshes := {}
+var lane_btns: Array = []
+var swipe_from := Vector2.ZERO
+var swipe_idx := -1
+var opp: Mob = null
+var bat := {}
 var home_arrows: HBoxContainer
 var bag_info: Label
 var bag_chests: HBoxContainer
@@ -214,14 +223,21 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("world="):
 			pend = {"world": a.substr(6)} if a.substr(6) != "throne" else {"mode": "throne", "stage": 3}
-		if a == "mode=hunt":
-			pend = {"mode": "hunt"}
+		if a.begins_with("mode="):
+			pend = {"mode": a.substr(5)}
 	if pend.get("mode", "") == "throne":
 		W = Data.MAIN_STAGES[clampi(int(pend.get("stage", 1)) - 1, 0, 2)]
 	elif pend.get("mode", "") == "hunt":
 		mode = "hunt"
 		W = Data.world("forest")
 		bound_r = 27.0
+	elif pend.get("mode", "") == "runner":
+		mode = "runner"
+		W = Data.world("forest")
+	elif pend.get("mode", "") == "battle":
+		mode = "battle"
+		W = Data.world("forest")
+		bound_r = 9.0
 	else:
 		W = Data.world(pend.get("world", "forest"))
 	look = Data.LOOKS.get(W.get("look", W.key), Data.LOOKS.forest)
@@ -290,16 +306,25 @@ func _build_world() -> void:
 	vm.emission = Color(0.4, 0.9, 0.2)
 	_venom_mesh.material = vm
 
-	terrain = Terrain.new(WORLD_R if mode == "world" else 30.0)
-	terrain.build(load(look.ground), look.tint)
-	add_child(terrain)
+	terrain = Terrain.new({"world": WORLD_R, "hunt": 30.0, "battle": 11.0, "runner": 1.0e6}[mode])
+	if mode == "hunt" or mode == "battle":
+		terrain.calm = 0.25
+	elif mode == "runner":
+		terrain.calm = 0.0
+	if mode != "runner":
+		terrain.build(load(look.ground), look.tint)
+		add_child(terrain)
 	nature = Nature.new()
 	add_child(nature)
 	var r2 := RandomNumberGenerator.new()
 	r2.seed = 42
 	var pack_key: String = "amazon" if W.key == "throne" else W.key
-	if mode == "hunt":
+	if mode == "runner":
+		pass
+	elif mode == "hunt":
 		nature.scatter_arena(terrain, r2, 28.0)
+	elif mode == "battle":
+		nature.scatter_arena(terrain, r2, 9.5, "res://assets/nature/forest/", false)
 	elif pack_key == "forest":
 		nature.scatter(terrain, r2)
 	else:
@@ -458,6 +483,12 @@ func start_game(from_level := 1) -> void:
 	if mode == "hunt":
 		_hunt_start()
 		return
+	if mode == "runner":
+		_run_start()
+		return
+	if mode == "battle":
+		_bat_start()
+		return
 	if lvl >= MAXLVL - 1:
 		get_tree().create_timer(2.5).timeout.connect(start_boss)
 	if W.get("main", false):
@@ -581,6 +612,9 @@ func _process(dt: float) -> void:
 
 func _tick_play(dt: float) -> void:
 	time_played += dt
+	if mode == "runner":
+		_run_tick(dt)
+		return
 	if pending_cards > 0 and boss == null:
 		open_cards()
 		return
@@ -661,6 +695,9 @@ func _tick_play(dt: float) -> void:
 		_hunt_tick(dt)
 		_hud()
 		return
+	if mode == "battle":
+		_bat_tick(dt)
+		return
 	if titan():
 		if not titan_said:
 			titan_said = true
@@ -727,6 +764,22 @@ func _update_camera(dt: float) -> void:
 		cam.global_position = target
 		cam.look_at(focus, Vector3.UP)
 		cam.far = 300.0
+		return
+	if mode == "runner" and state != "menu":
+		var want := Vector3(player.position.x * 0.55, 3.4, player.position.z + 6.8)
+		cam.global_position = cam.global_position.lerp(want, clampf(dt * 6.0, 0.0, 1.0))
+		cam.look_at(Vector3(player.position.x * 0.6, 0.9, player.position.z - 5.0), Vector3.UP)
+		return
+	if mode == "battle" and opp and state != "menu":
+		var mid := player.position.lerp(opp.position, 0.5)
+		var sep := player.position.distance_to(opp.position)
+		var want := mid + Vector3(sin(cam_yaw), 0, cos(cam_yaw)) * -(7.0 + sep * 0.55) + Vector3(0, 4.5 + sep * 0.25, 0)
+		var wl := Vector2(want.x, want.z).length()
+		if wl > bound_r + 5.0:
+			want.x *= (bound_r + 5.0) / wl
+			want.z *= (bound_r + 5.0) / wl
+		cam.global_position = cam.global_position.lerp(want, clampf(dt * 4.0, 0.0, 1.0))
+		cam.look_at(mid + Vector3(0, 0.8, 0), Vector3.UP)
 		return
 	target = _keep_out_of_trees(focus, target)
 	var tl := Vector2(target.x, target.z).length()
@@ -812,6 +865,9 @@ func drop_mob(m: Mob) -> void:
 
 func hit_mob(m: Mob, dmg: float) -> void:
 	if not m.alive:
+		return
+	if m == opp:
+		_bat_hurt_opp(dmg)
 		return
 	if m == boss:
 		_boss_hurt(dmg)
@@ -2340,6 +2396,559 @@ func _hunt_end() -> void:
 	end_body.text = "\n".join(lines)
 	_show("end")
 
+
+# =====================================================================
+# Endless Runner: three lanes, jump the logs and rocks, collect bugs, it keeps getting faster
+const LANES := [-1.7, 0.0, 1.7]
+
+func _run_mesh(nm: String) -> Mesh:
+	if not run_meshes.has(nm):
+		run_meshes[nm] = nature._load("res://assets/nature/forest/%s.glb" % nm)
+	return run_meshes[nm].parts[0][0]
+
+func _run_prop(nm: String, at: Vector3, size: float, by_h := true) -> MeshInstance3D:
+	var mesh := _run_mesh(nm)
+	var bb: AABB = run_meshes[nm].bb
+	var ref: float = maxf(bb.size.y if by_h else maxf(bb.size.x, bb.size.z), 0.01)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.scale = Vector3.ONE * size / ref
+	mi.rotation.y = rng.randf() * TAU
+	add_child(mi)
+	mi.position = at - Vector3(0, 0.05 * size, 0)
+	return mi
+
+func _run_start() -> void:
+	psize = 0.65
+	apply_size()
+	player.position = Vector3.ZERO
+	player.heading = 0.0
+	player.rotation.y = PI
+	player.facing = Vector3(0, 0, -1)
+	run = {"lane": 1, "speed": 9.0, "dist": 0.0, "bugs": 0, "hearts": 3, "next_z": -18.0, "next_chest": 350.0, "ember": false}
+	for t in run_tiles:
+		for n in t.nodes:
+			n.queue_free()
+	run_tiles.clear()
+	for it in run_items:
+		it.node.queue_free()
+	run_items.clear()
+	for lb in lane_btns:
+		lb.visible = true
+	for i in 6:
+		_run_tile(-i * 40.0)
+	cam.global_position = Vector3(0, 3.4, 7.0)
+	say("Swipe or tap the arrows to change lanes. Jump the logs!", 3.0)
+
+func _run_tile(z: float) -> void:
+	var nodes: Array = []
+	var path := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(7.5, 40)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = load("res://assets/textures/dirt_path.png")
+	mat.uv1_scale = Vector3(1.5, 8, 1)
+	mat.roughness = 0.95
+	pm.material = mat
+	path.mesh = pm
+	add_child(path)
+	path.position = Vector3(0, 0.0, z - 20.0)
+	nodes.append(path)
+	var side := MeshInstance3D.new()
+	var sm := PlaneMesh.new()
+	sm.size = Vector2(80, 40)
+	var gm := StandardMaterial3D.new()
+	gm.albedo_texture = load("res://assets/textures/forest_grass.png")
+	gm.albedo_color = Color(0.62, 0.72, 0.52)
+	gm.uv1_scale = Vector3(10, 5, 1)
+	sm.material = gm
+	side.mesh = sm
+	add_child(side)
+	side.position = Vector3(0, -0.03, z - 20.0)
+	nodes.append(side)
+	for i in 9:
+		var tz := z - rng.randf_range(0.0, 40.0)
+		var tx := (-1.0 if rng.randf() < 0.5 else 1.0) * rng.randf_range(8.0, 22.0)
+		nodes.append(_run_prop(["round_oak", "tall_pine", "blossom_tree", "twisted_old_tree"][i % 4], Vector3(tx, 0, tz), rng.randf_range(8.0, 15.0)))
+	for i in 12:
+		var tz := z - rng.randf_range(0.0, 40.0)
+		var tx := (-1.0 if rng.randf() < 0.5 else 1.0) * rng.randf_range(4.4, 10.0)
+		nodes.append(_run_prop(["round_bush", "fern", "flowers_red", "flowers_yellow", "red_spotted", "mossy_rock"][i % 6], Vector3(tx, 0, tz), rng.randf_range(0.7, 1.6)))
+	run_tiles.append({"z": z, "nodes": nodes})
+
+func _run_spawn() -> void:
+	var z: float = run.next_z
+	var r := rng.randf()
+	if r < 0.38:
+		var lane := rng.randi() % 3
+		var rs := rng.randf_range(0.9, 1.15)
+		run_items.append({"kind": "rock", "x": LANES[lane], "z": z, "h": 1.0, "node": _run_prop("boulder", Vector3(LANES[lane], 0, z), rs, false)})
+		if rng.randf() < 0.4:
+			var l2 := (lane + 1 + rng.randi() % 2) % 3
+			run_items.append({"kind": "rock", "x": LANES[l2], "z": z, "h": 1.0, "node": _run_prop("boulder", Vector3(LANES[l2], 0, z), rs, false)})
+	elif r < 0.62:
+		var lg := _run_prop("hollow_log", Vector3(0, 0.0, z), 6.2, false)
+		lg.rotation.y = PI * 0.5
+		run_items.append({"kind": "log", "x": 0.0, "z": z, "h": 0.62, "wide": true, "node": lg})
+	if run.dist > run.next_chest:
+		run.next_chest = run.dist + rng.randf_range(700.0, 1100.0)
+		var cl := rng.randi() % 3
+		var rr := _roll_chest(minf(10.0, run.dist / 600.0))
+		var ch := _make_chest(rr, 0.9)
+		ch.position = Vector3(LANES[cl], 0, z - 7.0)
+		run_items.append({"kind": "chest", "x": LANES[cl], "z": z - 7.0, "rarity": rr, "node": ch})
+	var lane := rng.randi() % 3
+	for i in 4 + rng.randi() % 4:
+		var gold := rng.randf() < 0.15
+		var bz := z - 3.0 - i * 1.4
+		var b := Node3D.new()
+		var mi := MeshInstance3D.new()
+		mi.mesh = orb_mm.mesh
+		if gold:
+			var gm := StandardMaterial3D.new()
+			gm.albedo_color = Color(1, 0.8, 0.25)
+			gm.emission_enabled = true
+			gm.emission = Color(1, 0.65, 0.1)
+			mi.material_override = gm
+		b.add_child(mi)
+		add_child(b)
+		b.position = Vector3(LANES[lane], 0.7, bz)
+		run_items.append({"kind": "bug", "gold": gold, "x": LANES[lane], "z": bz, "node": b})
+	run.next_z -= rng.randf_range(10.0, 16.0) * minf(1.4, run.speed / 9.0)
+
+func _run_lane(step: int) -> void:
+	if state == "play" and mode == "runner":
+		run.lane = clampi(run.lane + step, 0, 2)
+
+func _run_score() -> int:
+	return int(run.dist / 2.0) + run.bugs * 10
+
+func _run_tick(dt: float) -> void:
+	run.speed = minf(24.0, run.speed + dt * 0.22)
+	var sp: float = run.speed * (1.6 if fx.has("dash") else 1.0)
+	player.position.z -= sp * dt
+	run.dist += sp * dt
+	player.position.x += (LANES[run.lane] - player.position.x) * minf(1.0, dt * 12.0)
+	# jump and land
+	var g := 26.0 * pow(maxf(psize, 0.5), 0.5) * (0.25 if fx.has("glide") and vel_y < 0.0 else 1.0)
+	if want_jump and on_ground:
+		vel_y = maxf(9.6, sqrt(2.0 * g * 1.3 * psize * BODY))
+		on_ground = false
+		player.act("jump")
+	vel_y -= g * dt
+	player.position.y += vel_y * dt
+	if player.position.y <= 0.0:
+		player.position.y = 0.0
+		vel_y = 0.0
+		on_ground = true
+		slam = ""
+	player.anim_tick(dt, true)
+	for i in 3:
+		skill_cd[i] = maxf(0.0, skill_cd[i] - dt)
+	_skills_tick(dt)
+	inv -= dt
+	# skills that clear the way: anything in front gets smashed
+	if want_bite or fx.has("fire") or fx.has("icebreath") or fx.has("shellspin"):
+		var rng_ahead := 2.4 if want_bite else 5.0
+		for it in run_items:
+			if it.kind == "rock" or it.kind == "log":
+				var dz: float = player.position.z - it.z
+				if dz > -0.5 and dz < rng_ahead and (it.get("wide", false) or absf(it.x - player.position.x) < 1.2):
+					it.dead = true
+					burst(it.node.position + Vector3(0, 0.6, 0), Color(1, 0.54, 0.16) if fx.has("fire") else Color(0.86, 0.86, 0.86), 22, 0.8)
+		if want_bite:
+			player.act("attack")
+	while run.next_z > player.position.z - 90.0:
+		_run_spawn()
+	var last: Dictionary = run_tiles[run_tiles.size() - 1]
+	if last.z > player.position.z - 160.0:
+		_run_tile(last.z - 40.0)
+	while run_tiles.size() > 0 and run_tiles[0].z > player.position.z + 60.0:
+		for n in run_tiles[0].nodes:
+			n.queue_free()
+		run_tiles.pop_front()
+	var immune := fx.has("armour") or fx.has("dash") or fx.has("camo") or inv > 0.0
+	var P := player.position
+	for it in run_items:
+		if it.get("dead", false):
+			continue
+		match it.kind:
+			"chest":
+				it.node.rotation.y += dt
+				if absf(it.z - P.z) < 1.0 and absf(it.x - P.x) < 1.1:
+					it.dead = true
+					Save.add_chest(it.rarity)
+					found.append(it.rarity)
+					burst(it.node.position + Vector3(0, 0.6, 0), Data.RARITY[it.rarity].color, 30, 0.8)
+					say("%s chest!" % Data.RARITY[it.rarity].name, 1.4)
+			"bug":
+				it.node.rotation.y += dt * 3.0
+				it.node.position.y = 0.7 + sin(time_played * 6.0 + it.z) * 0.12
+				var pull: bool = art == "bug_magnet" and it.z < P.z + 1.0 and P.z - it.z < 7.0 and absf(it.x - P.x) < 2.2
+				if pull:
+					it.node.position = it.node.position.lerp(P + Vector3(0, 0.7, 0), minf(1.0, dt * 8.0))
+					it.x = it.node.position.x
+					it.z = it.node.position.z
+				if absf(it.z - P.z) < 0.9 and absf(it.x - P.x) < 0.95 and P.y < 1.6:
+					it.dead = true
+					run.bugs += 5 if it.gold else 1
+					burst(it.node.position, Color(1, 0.78, 0.23) if it.gold else Color(0.72, 0.95, 0.3), 10, 0.5)
+			_:
+				if absf(it.z - P.z) < 0.75 and (it.get("wide", false) or absf(it.x - P.x) < 1.0) and P.y < it.h:
+					if immune or fx.has("glide"):
+						continue
+					it.dead = true
+					burst(it.node.position + Vector3(0, 0.6, 0), Color(0.86, 0.86, 0.86), 18, 0.8)
+					run.hearts -= 1
+					inv = 1.3
+					player.act("hurt")
+					say("Ouch!", 0.7)
+					if run.hearts <= 0:
+						if art == "phoenix_ember" and not run.ember:
+							run.ember = true
+							run.hearts = 1
+							inv = 2.5
+							say("Phoenix Ember! Back in the race!", 1.8)
+						else:
+							_run_over()
+							return
+	var keep: Array = []
+	for it in run_items:
+		if it.get("dead", false) or it.z > player.position.z + 8.0:
+			it.node.queue_free()
+		else:
+			keep.append(it)
+	run_items = keep
+	lbl_level.text = "%d" % _run_score()
+	lbl_sub.text = "Hearts: %d   Bugs: %d   %d m" % [run.hearts, run.bugs, int(run.dist)]
+	bar_xp.visible = false
+	bar_hp.visible = false
+	lbl_lives.visible = false
+
+func _run_over() -> void:
+	state = "dead"
+	for lb in lane_btns:
+		lb.visible = false
+	var sc := _run_score()
+	var nb := Save.set_best("runner", sc)
+	var fresh := Save.record_stat("runner", sc)
+	end_title.text = "New high score!" if nb else "Game over"
+	var lines: Array = ["%d points" % sc, "Distance %d m  -  %d bugs" % [int(run.dist), run.bugs], "Best: %d" % Save.best("runner")]
+	if found.size() > 0:
+		lines.append("Chests found: %s" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
+	if fresh.size() > 0:
+		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
+	end_body.text = "\n".join(lines)
+	_show("end")
+
+# =====================================================================
+# Creature Battles: one against one in a small ring, best of three rounds
+func _bat_start() -> void:
+	psize = 1.0
+	apply_size()
+	var pool: Array = Data.ORDER.filter(func(sp): return sp != player.species and sp != "mantis")
+	var sp: String = pool[rng.randi() % pool.size()]
+	var S: Dictionary = Data.SPECIES[sp]
+	var sk := ""
+	if S.has("skins"):
+		var ks: Array = S.skins.keys()
+		sk = ks[rng.randi() % ks.size()]
+	var oskills: Array = Data.SKILLS.keys()
+	oskills.shuffle()
+	bat = {"round": 1, "wins": [0, 0], "sp": sp, "skin": sk, "skills": oskills.slice(0, 3), "done": false, "count": 0.0, "ember": false}
+	_bat_round()
+
+func _bat_round() -> void:
+	if opp:
+		mobs.erase(opp)
+		opp.queue_free()
+	opp = Mob.new()
+	add_child(opp)
+	opp.build(bat.sp, bat.skin)
+	opp.kind = bat.sp
+	opp.set_game_size(1.0)
+	opp.size = 1.0
+	opp.radius = BODY * 0.3
+	opp.max_hp = 100.0
+	opp.hp = 100.0
+	opp.speed = player_speed() * 0.82
+	opp.position = Vector3(0, terrain.height(0, -4), -4)
+	opp.face_towards(Vector3(0, 0, 1), 1.0, 100.0)
+	opp.blob.visible = q_level >= 1
+	opp.cd = 1.0
+	opp.wind = 0.0
+	opp.charge = 0.0
+	mobs = [opp]
+	player.position = Vector3(0, terrain.height(0, 4), 4)
+	player.face_towards(Vector3(0, 0, -1), 1.0, 100.0)
+	hp = max_hp
+	skill_cd = [0.0, 0.0, 0.0]
+	fx = {}
+	bat.done = false
+	bat.count = 2.2
+	bat.ai_t = 1.0
+	bat.strafe = 1.0 if rng.randf() < 0.5 else -1.0
+	bat.ocd = [0.0, 0.0, 0.0]
+	bat.ofx = {}
+	cam_yaw = PI
+	boss_name_lbl.text = "%s  -  %s" % [Data.SPECIES[bat.sp].name, "you %d - %d them" % [bat.wins[0], bat.wins[1]]]
+	boss_bar.value = 100
+	boss_panel.visible = true
+	say("Round %d" % bat.round, 1.4)
+
+func _bat_hurt_opp(dmg: float) -> void:
+	if bat.done or bat.count > 0.0:
+		return
+	if bat.ofx.has("armour") or bat.ofx.has("shellspin"):
+		dmg *= 0.5
+	opp.hp -= dmg / pow(psize, 1.25)
+	opp.flash = 0.15
+	if opp.hp <= 0.0:
+		_bat_round_end(true)
+
+func _bat_hurt_me(web: float) -> void:
+	if bat.done or bat.count > 0.0:
+		return
+	if fx.has("dash") or fx.has("burrow"):
+		return
+	if fx.has("camo") and rng.randf() < 0.6:
+		return
+	hp -= web * def_mul()
+	player.act("hurt")
+	if hp <= 0.0:
+		if art == "phoenix_ember" and not bat.ember:
+			bat.ember = true
+			hp = max_hp * minf(1.0, 0.5 * art_kd)
+			say("Phoenix Ember! You rise again!", 2.0)
+			return
+		_bat_round_end(false)
+
+func _bat_round_end(won: bool) -> void:
+	bat.done = true
+	bat.wins[0 if won else 1] += 1
+	(player if won else opp).act("happy")
+	(opp if won else player).act("hurt")
+	say("You win the round!" if won else "Round lost!", 1.6)
+	get_tree().create_timer(1.8).timeout.connect(func():
+		if state != "play" or mode != "battle":
+			return
+		if bat.wins[0] >= 2 or bat.wins[1] >= 2:
+			_bat_finish()
+		else:
+			bat.round += 1
+			_bat_round())
+
+func _bat_finish() -> void:
+	state = "dead"
+	var won: bool = bat.wins[0] > bat.wins[1]
+	var fresh: Array = []
+	var lines: Array = ["%d - %d" % [bat.wins[0], bat.wins[1]], "vs %s" % Data.SPECIES[bat.sp].name]
+	if won:
+		fresh = Save.record_stat("wins", 1, true)
+		var r := rng.randf()
+		if r < 0.15:
+			Save.add_chest("rare")
+			lines.append("You found a Rare chest!")
+		elif r < 0.55:
+			Save.add_chest("common")
+			lines.append("You found a Common chest!")
+		for k in Save.check_art_goals():
+			lines.append("New artifact: %s!" % Data.ARTIFACTS[k].name)
+	lines.append("Battles won: %d" % Save.stat("wins"))
+	if fresh.size() > 0:
+		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
+	end_title.text = "Victory!" if won else "Defeated!"
+	end_body.text = "\n".join(lines)
+	boss_panel.visible = false
+	_show("end")
+
+func _bat_tick(dt: float) -> void:
+	_hud()
+	bar_xp.visible = false
+	lbl_lives.visible = false
+	lbl_level.text = "%d - %d" % [bat.wins[0], bat.wins[1]]
+	lbl_sub.text = "Round %d" % bat.round
+	boss_bar.value = maxf(0.0, opp.hp)
+	if bat.count > 0.0:
+		bat.count -= dt
+		opp.anim_tick(dt, false)
+		if bat.count <= 0.0:
+			say("FIGHT!", 0.8)
+		return
+	if bat.done:
+		opp.anim_tick(dt, false)
+		return
+	var es := 0.45 if slowmo > 0.0 else 1.0
+	var d: Vector3 = player.position - opp.position
+	d.y = 0
+	var dist := d.length()
+	var reach := opp.radius + psize * BODY * 0.3 + 0.9
+	opp.stun -= dt
+	opp.cd -= dt
+	bat.ai_t -= dt
+	for i in 3:
+		bat.ocd[i] -= dt
+	for k in bat.ofx.keys():
+		bat.ofx[k] -= dt
+		if bat.ofx[k] <= 0.0:
+			bat.ofx.erase(k)
+	var mv := Vector3.ZERO
+	if opp.stun <= 0.0:
+		if dist > 2.1:
+			mv = d.normalized()
+		else:
+			mv = Vector3(-d.z, 0, d.x).normalized() * bat.strafe * 0.6
+			if rng.randf() < dt * 0.5:
+				bat.strafe *= -1.0
+		if fx.has("camo"):
+			mv *= 0.3
+		if opp.hp < 35.0 and dist < 3.0:
+			mv = -d.normalized()
+		opp.position += mv * opp.speed * es * (2.6 if bat.ofx.has("dash") else 1.0) * dt
+		opp.face_towards(d, dt, 10.0)
+		# bite
+		if dist < reach and opp.cd <= 0.0 and rng.randf() < dt * 2.2 * 10.0:
+			opp.cd = 0.45 / es
+			opp.act("attack")
+			_bat_hurt_me(9.0)
+		# a skill now and then
+		if bat.ai_t <= 0.0:
+			bat.ai_t = rng.randf_range(0.8, 1.8)
+			var i := rng.randi() % 3
+			var k: String = bat.skills[i]
+			if bat.ocd[i] <= 0.0 and _bat_skill_ok(k, dist):
+				bat.ocd[i] = Data.SKILLS[k].cd
+				_bat_opp_skill(k, d, dist)
+	if opp.knock.length_squared() > 0.01:
+		opp.position += opp.knock * dt
+		opp.knock *= pow(0.02, dt)
+	var l := Vector2(opp.position.x, opp.position.z).length()
+	if l > bound_r:
+		opp.position.x *= bound_r / l
+		opp.position.z *= bound_r / l
+	opp.position.y = terrain.height(opp.position.x, opp.position.z)
+	opp.anim_tick(dt, mv.length() > 0.1)
+	# keep the two apart
+	var sep := player.position - opp.position
+	sep.y = 0
+	var mn := psize * BODY * 0.3 + opp.radius * 0.9
+	if sep.length() < mn and sep.length() > 0.0001:
+		var push := sep.normalized() * (mn - sep.length()) * 0.5
+		player.position += push
+		opp.position -= push
+
+func _bat_skill_ok(k: String, dist: float) -> bool:
+	match k:
+		"superjump", "glide": return dist < 3.0
+		"tongue", "pounce": return dist < 9.0 and dist > 2.5
+		"camo": return opp.hp < 60.0
+		"venom", "web": return dist < 9.0
+		"tailwhip": return dist < 2.6
+		"fire", "icebreath": return dist < 4.0
+		"dash": return dist < 6.0
+		"armour", "burrow": return opp.hp < 70.0
+		"megabite": return dist < 2.2
+		"groundpound": return dist < 3.2
+		"sandtornado": return dist < 10.0
+		"shellspin": return dist < 2.8
+	return true
+
+## The opponent's version of each skill, using the web game's damage numbers.
+func _bat_opp_skill(k: String, d: Vector3, dist: float) -> void:
+	var O := opp.position
+	var dir := d.normalized()
+	opp.face_towards(dir, 1.0, 100.0)
+	var S: Dictionary = Data.SKILLS[k]
+	if S.has("dur"):
+		bat.ofx[k] = S.dur
+	opp.act("react" if opp.has_clip("react") else "attack")
+	var hit_if := func(r: float, dmg: float, stun := 0.0):
+		var dd := player.position - opp.position
+		dd.y = 0
+		if dd.length() < r:
+			_bat_hurt_me(dmg)
+			if stun > 0.0:
+				inv = maxf(inv, 0.0)
+	match k:
+		"venom", "web", "tongue":
+			var dmg := 15.0 if k == "venom" else 6.0
+			get_tree().create_timer(dist / 16.0).timeout.connect(func(): if not bat.done: _bat_hurt_me(dmg))
+			var ball := MeshInstance3D.new()
+			ball.mesh = _venom_mesh
+			add_child(ball)
+			ball.global_position = O + Vector3(0, 0.6, 0)
+			var tw := create_tween()
+			tw.tween_property(ball, "global_position", player.position + Vector3(0, 0.6, 0), dist / 16.0)
+			tw.tween_callback(ball.queue_free)
+		"tailwhip":
+			ring(O, Color(1, 0.8, 0.4), 2.8)
+			hit_if.call(2.6 + 0.6, 12.0)
+		"megabite":
+			hit_if.call(2.2 + 0.6, 26.0)
+		"fire", "icebreath":
+			var tot := 24.0 * 1.4 if k == "fire" else 12.0 * 1.3
+			for j in 5:
+				get_tree().create_timer(j * 0.28).timeout.connect(func():
+					if bat.done:
+						return
+					burst(opp.position + opp.facing * 1.2 + Vector3(0, 0.6, 0), Color(1, 0.55, 0.15) if k == "fire" else Color(0.6, 0.9, 1.0), 12, 0.6)
+					var dd := player.position - opp.position
+					dd.y = 0
+					if dd.length() < 4.6 and dd.normalized().dot(opp.facing) > 0.55:
+						_bat_hurt_me(tot / 5.0))
+		"groundpound", "superjump":
+			get_tree().create_timer(0.5).timeout.connect(func():
+				if bat.done:
+					return
+				ring(opp.position, Color(1, 0.69, 0.23), 4.5)
+				var dd := player.position - opp.position
+				dd.y = 0
+				if dd.length() < 3.6 and on_ground:
+					_bat_hurt_me(18.0 if k == "groundpound" else 12.0))
+		"pounce":
+			var tw := create_tween()
+			tw.tween_property(opp, "position", player.position - dir * 1.2, 0.45)
+			tw.tween_callback(func():
+				ring(opp.position, Color(1, 0.83, 0.28), 2.4)
+				var dd := player.position - opp.position
+				dd.y = 0
+				if dd.length() < 2.5:
+					_bat_hurt_me(22.0))
+		"sandtornado":
+			get_tree().create_timer(dist / 7.0).timeout.connect(func():
+				if bat.done:
+					return
+				burst(player.position + Vector3(0, 0.5, 0), Color(0.88, 0.72, 0.47), 20, 0.8)
+				_bat_hurt_me(14.0))
+		"shellspin":
+			for j in 6:
+				get_tree().create_timer(j * 0.35).timeout.connect(func():
+					if bat.done:
+						return
+					var dd := player.position - opp.position
+					dd.y = 0
+					if dd.length() < 2.2:
+						_bat_hurt_me(7.0))
+		"dash":
+			get_tree().create_timer(0.3).timeout.connect(func():
+				var dd := player.position - opp.position
+				dd.y = 0
+				if dd.length() < 1.8 and not bat.done:
+					_bat_hurt_me(10.0))
+		"burrow":
+			opp.visible = false
+			get_tree().create_timer(2.2).timeout.connect(func():
+				if not is_instance_valid(opp):
+					return
+				opp.visible = true
+				opp.position = player.position - dir * 1.5
+				ring(opp.position, Color(0.54, 0.42, 0.23), 3.2)
+				var dd := player.position - opp.position
+				dd.y = 0
+				if dd.length() < 3.0 and not bat.done:
+					_bat_hurt_me(16.0))
+	say("%s uses %s!" % [Data.SPECIES[bat.sp].name.split(" the ")[0], S.name], 0.9)
+
 # =====================================================================
 # Effects
 func ring(at: Vector3, col: Color, r: float) -> void:
@@ -2640,6 +3249,18 @@ func _build_ui() -> void:
 	bb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_bite = bb
 	hud.add_child(bb)
+	# runner: left and right lane buttons
+	for i in 2:
+		var lb := _button("<" if i == 0 else ">", 34, Color(0.95, 0.95, 0.9))
+		lb.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		lb.offset_left = 30 + i * 150
+		lb.offset_right = 150 + i * 150
+		lb.offset_top = -150
+		lb.offset_bottom = -40
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.visible = false
+		hud.add_child(lb)
+		lane_btns.append(lb)
 	# three skill buttons above BITE and JUMP
 	for i in 3:
 		var sb := _button("", 15, [Color(0.75, 0.55, 1.0), Color(0.4, 0.9, 0.75), Color(1.0, 0.82, 0.35)][i])
@@ -2729,9 +3350,14 @@ func _build_home() -> void:
 		_refresh_worlds()
 		_show("worlds"))
 	v.add_child(b1)
-	var bh := _button("Bug Hunt", 22, Color(1.0, 0.62, 0.3))
-	bh.pressed.connect(_go.bind({"mode": "hunt"}))
-	v.add_child(bh)
+	var mrow := HBoxContainer.new()
+	mrow.add_theme_constant_override("separation", 8)
+	v.add_child(mrow)
+	for md in [["Bug Hunt", "hunt", Color(1.0, 0.62, 0.3)], ["Runner", "runner", Color(0.4, 0.9, 0.75)], ["Battle", "battle", Color(1.0, 0.45, 0.45)]]:
+		var mb := _button(md[0], 18, md[2])
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mb.pressed.connect(_go.bind({"mode": md[1]}))
+		mrow.add_child(mb)
 	var b2 := _button("Creatures", 24, Color(0.45, 0.75, 1.0))
 	b2.pressed.connect(func():
 		_refresh_creatures()
@@ -3247,8 +3873,8 @@ func _build_pause() -> void:
 	v.add_child(b3)
 
 func _replay(from_level: int) -> Dictionary:
-	if mode == "hunt":
-		return {"mode": "hunt"}
+	if mode != "world":
+		return {"mode": mode}
 	return {"mode": "throne" if W.get("main", false) else "world", "world": W.key, "stage": W.get("stage", 1), "start_level": from_level}
 
 # ---- results
@@ -3408,6 +4034,22 @@ func _input(e: InputEvent) -> void:
 			if e.pressed and skill_btns[i].visible and skill_btns[i].get_global_rect().grow(8).has_point(e.position):
 				use_skill(i)
 				return
+		if mode == "runner":
+			for i in lane_btns.size():
+				if e.pressed and lane_btns[i].get_global_rect().grow(10).has_point(e.position):
+					_run_lane(-1 if i == 0 else 1)
+					return
+			if e.pressed:
+				swipe_idx = e.index
+				swipe_from = e.position
+			elif e.index == swipe_idx:
+				var dv: Vector2 = e.position - swipe_from
+				swipe_idx = -1
+				if absf(dv.x) > 50.0 and absf(dv.x) > absf(dv.y):
+					_run_lane(-1 if dv.x < 0 else 1)
+				elif dv.y < -50.0:
+					want_jump = true
+			return
 		if e.pressed and joy_index == -1 and e.position.x < vw.x * 0.5 and e.position.y > 120:
 			joy_index = e.index
 			joy_origin = e.position
@@ -3427,7 +4069,11 @@ func _input(e: InputEvent) -> void:
 		joy_vec = dv.limit_length(mx) / mx
 		joy_knob.position = joy_origin + dv.limit_length(mx) - joy_knob.size / 2
 	elif e is InputEventKey and e.pressed and not e.echo:
-		if e.keycode == KEY_SPACE:
+		if mode == "runner" and (e.keycode == KEY_A or e.keycode == KEY_LEFT):
+			_run_lane(-1)
+		elif mode == "runner" and (e.keycode == KEY_D or e.keycode == KEY_RIGHT):
+			_run_lane(1)
+		elif e.keycode == KEY_SPACE:
 			want_jump = true
 		elif e.keycode >= KEY_1 and e.keycode <= KEY_3:
 			use_skill(e.keycode - KEY_1)
@@ -3448,6 +4094,31 @@ func _autotest() -> void:
 		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " lvl=", lvl + 1, " draws=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME), " ktris=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000)
 	show_stats = true
 	lbl_stats.visible = true
+	if mode == "runner" or mode == "battle":
+		Save.test_all = true
+		Save.set_loadout(player.species, ["fire", "dash", "groundpound"], "")
+		start_game(1)
+		await get_tree().create_timer(4.0).timeout
+		await shot.call(mode + "1")
+		if mode == "runner":
+			_run_lane(-1)
+			want_jump = true
+		else:
+			use_skill(0)
+		await get_tree().create_timer(3.0).timeout
+		await shot.call(mode + "2")
+		if mode == "runner":
+			run.hearts = 1
+			inv = 0.0
+			_run_over()
+		else:
+			bat.wins = [1, 0]
+			_bat_round_end(true)
+			await get_tree().create_timer(2.2).timeout
+		await get_tree().create_timer(0.5).timeout
+		await shot.call(mode + "3")
+		get_tree().quit()
+		return
 	if mode == "hunt":
 		Save.test_all = true
 		Save.set_loadout(player.species, ["tongue", "pounce", "groundpound"], "")
