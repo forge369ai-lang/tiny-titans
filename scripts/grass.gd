@@ -83,7 +83,8 @@ func setup(terrain_node, n: int, hsl: Array, r: float, opts := {}) -> void:
 func set_count(n: int) -> void:
 	multimesh.visible_instance_count = clampi(n, 0, count)
 
-func follow(p: Vector3, r: float, s: float) -> void:
+func follow(p: Vector3, r: float, s: float, near := 1.0) -> void:
+	mat.set_shader_parameter("near_fade", near)
 	mat.set_shader_parameter("center", Vector2(p.x, p.z))
 	mat.set_shader_parameter("R", r)
 	mat.set_shader_parameter("scale", s)

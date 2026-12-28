@@ -103,7 +103,7 @@ var new_tier_t := 0.0
 var building := {}            # species being built in the background
 var bat := {}
 var home_arrows: HBoxContainer
-var home_chips: HBoxContainer
+var home_chips: HFlowContainer
 var home_stats: HBoxContainer
 var home_best: Label
 var home_boss: Button
@@ -122,6 +122,11 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var hp_panel: PanelContainer
+var mode_best := {}
+var sub_box: PanelContainer
+var goals_panel: PanelContainer
+var _skill_style_cache := {}
 var cards_sub: Label
 var grass: Grass = null
 var grass_n := 0
@@ -412,33 +417,57 @@ func _build_world() -> void:
 
 	# the stone podium your creature stands on at home
 	podium = Node3D.new()
-	var stone := StandardMaterial3D.new()
-	stone.albedo_color = Color(0.62, 0.6, 0.56)
-	stone.roughness = 0.9
-	var top_m := StandardMaterial3D.new()
-	top_m.albedo_color = Color(0.85, 0.7, 0.35)
-	top_m.metallic = 0.4
-	top_m.roughness = 0.5
-	var base := CylinderMesh.new()
-	base.top_radius = 1.0
-	base.bottom_radius = 1.18
-	base.height = 0.42
-	base.radial_segments = 10
-	base.material = stone
-	var bmi := MeshInstance3D.new()
-	bmi.mesh = base
-	bmi.position.y = 0.21
-	podium.add_child(bmi)
-	var rim := CylinderMesh.new()
-	rim.top_radius = 1.04
-	rim.bottom_radius = 1.04
-	rim.height = 0.06
-	rim.radial_segments = 10
-	rim.material = top_m
+	# like the web's showcase: a big rock, a flat stone top with a gold ring, and a few blue crystals
+	var rock_mesh: Mesh = load("res://assets/nature/forest/baked/boulder.res")
+	if rock_mesh:
+		var rbb := rock_mesh.get_aabb()
+		var rk := 2.3 / maxf(rbb.size.x, rbb.size.z)
+		var rmi0 := MeshInstance3D.new()
+		rmi0.mesh = rock_mesh
+		rmi0.scale = Vector3(rk, 0.46 / rbb.size.y, rk)
+		rmi0.position.y = -rbb.position.y * rmi0.scale.y - 0.05
+		podium.add_child(rmi0)
+	var slab := StandardMaterial3D.new()
+	slab.albedo_color = Color(0.5, 0.52, 0.56)
+	slab.roughness = 0.85
+	var top := CylinderMesh.new()
+	top.top_radius = 0.98
+	top.bottom_radius = 1.05
+	top.height = 0.1
+	top.radial_segments = 24
+	top.material = slab
+	var tmi := MeshInstance3D.new()
+	tmi.mesh = top
+	tmi.position.y = 0.44
+	podium.add_child(tmi)
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color("ffcf3f")
+	gold.metallic = 0.7
+	gold.roughness = 0.3
+	gold.emission_enabled = true
+	gold.emission = Color("ffb52e") * 0.25
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.93
+	ring.outer_radius = 1.0
+	ring.rings = 40
+	ring.ring_segments = 8
+	ring.material = gold
 	var rmi := MeshInstance3D.new()
-	rmi.mesh = rim
-	rmi.position.y = 0.43
+	rmi.mesh = ring
+	rmi.position.y = 0.5
 	podium.add_child(rmi)
+	var crys: Mesh = load("res://assets/nature/forest/baked/glowing_blue_cluster.res")
+	if crys:
+		var cbb := crys.get_aabb()
+		for i in 3:
+			var a := float(i) / 3.0 * TAU + 0.6
+			var cmi := MeshInstance3D.new()
+			cmi.mesh = crys
+			var ck := (0.32 + 0.08 * i) / cbb.size.y
+			cmi.scale = Vector3.ONE * ck
+			cmi.position = Vector3(cos(a) * 1.15, 0.05, sin(a) * 1.15)
+			cmi.rotation.y = a
+			podium.add_child(cmi)
 	podium.visible = false
 	add_child(podium)
 
@@ -681,7 +710,8 @@ func _process(dt: float) -> void:
 			gr = 26.0
 		elif mode == "battle":
 			gr = 17.0
-		grass.follow(player.position, gr, minf(3.2 if mode == "world" else 1.3, 0.85 + gs * 0.14))
+		var gsc := minf(3.2 if mode == "world" else 1.3, 0.85 + gs * 0.14)
+		grass.follow(player.position, gr, gsc, (2.2 if state == "menu" else 1.2) * gsc)
 		if life:
 			life.follow(player.position, gs, time_played if state != "menu" else Time.get_ticks_msec() * 0.001)
 	var fps := Engine.get_frames_per_second()
@@ -873,9 +903,13 @@ func _update_camera(dt: float) -> void:
 		var f := player.footprint()
 		if not dragging:
 			player.rotation.y += dt * 0.35
-		var side := -f * 0.85 if lab_tab == "" else -f * 0.05
-		focus = player.position + Vector3(side, f * 0.25, 0)
-		target = player.position + Vector3(side, f * 0.75, f * (2.7 if lab_tab == "" else 2.3))
+		# home: creature sits right of centre, above its name plate (as on the web)
+		var vr := get_viewport().get_visible_rect().size
+		var asp := vr.x / maxf(1.0, vr.y)
+		var side := -f * (0.62 * asp / 1.78) if lab_tab == "" else -f * 0.05
+		var lift := -f * 0.12 if lab_tab == "" else f * 0.1
+		focus = player.position + Vector3(side * 1.25, lift, 0)
+		target = player.position + Vector3(side * 1.25, f * 0.62 + lift, f * (3.0 if lab_tab == "" else 2.1))
 		cam.global_position = target
 		cam.look_at(focus, Vector3.UP)
 		cam.far = 300.0
@@ -1374,6 +1408,7 @@ func apply_card(k: String) -> void:
 	apply_size()
 
 func open_cards() -> void:
+	_joy_reset()
 	card_opts = card_options(3)
 	if card_opts.is_empty():
 		pending_cards = 0
@@ -1392,14 +1427,14 @@ func open_cards() -> void:
 		var bg := Color(0.2, 0.15, 0.06, 0.95) if C.pw else Color(0.05, 0.2, 0.24, 0.95)
 		var b := Button.new()
 		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(272, 204)
-		b.add_theme_stylebox_override("normal", UIS.glow(bg, col, 3, 20))
-		b.add_theme_stylebox_override("hover", UIS.glow(bg.lightened(0.08), col, 4, 20))
-		b.add_theme_stylebox_override("pressed", UIS.glow(bg.lightened(0.15), col, 4, 20))
+		b.custom_minimum_size = Vector2(400, 290)
+		b.add_theme_stylebox_override("normal", UIS.glow(bg, col, 5, 32))
+		b.add_theme_stylebox_override("hover", UIS.glow(bg.lightened(0.08), col, 5, 32))
+		b.add_theme_stylebox_override("pressed", UIS.glow(bg.lightened(0.15), col, 6, 32))
 		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 		b.pressed.connect(pick_card.bind(i))
-		var kn := UIS.label(str(i + 1), 12, UIS.MUTED)
-		kn.position = Vector2(12, 8)
+		var kn := UIS.label(str(i + 1), 18, UIS.MUTED)
+		kn.position = Vector2(16, 10)
 		kn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		b.add_child(kn)
 		var v := UIS.vbox(4)
@@ -1411,20 +1446,21 @@ func open_cards() -> void:
 		v.alignment = BoxContainer.ALIGNMENT_CENTER
 		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		b.add_child(v)
-		for it in [[C.icon, 42], [C.name, 21]]:
-			var lb := UIS.label(it[0], it[1])
+		for it in [[C.icon, 60, false], [C.name, 28, true]]:
+			var lb := UIS.label(it[0], it[1], Color.WHITE, it[2])
 			lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			v.add_child(lb)
 		var chip := UIS.chip("NEW" if l == 1 else "LEVEL %d" % l, col)
+		(chip.get_child(0) as Label).add_theme_font_size_override("font_size", 18)
 		chip.add_theme_stylebox_override("panel", UIS.box(col, col, 0, 10, 2))
 		(chip.get_child(0) as Label).add_theme_color_override("font_color", UIS.DARK_TEXT)
 		chip.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		v.add_child(chip)
-		var d := UIS.label(card_desc(k, l), 14)
+		var d := UIS.label(card_desc(k, l), 20, Color("d8e8d8"))
 		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(d)
-		var cat := UIS.heading("Auto-power" if C.pw else "Boost", col, 12)
+		var cat := UIS.heading("Auto-power" if C.pw else "Boost", col, 17)
 		cat.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(cat)
 		cards_row.add_child(b)
@@ -2436,6 +2472,23 @@ func _make_chest(rarity: String, size: float) -> Node3D:
 	add_child(g)
 	return g
 
+## A round on-screen button like the web's .cbtn: glass circle with a thin ring.
+func _round_btn(t: String, d: float, bg: Color, ring: Color, fs: int) -> Button:
+	var b := Button.new()
+	b.text = t
+	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_theme_font_size_override("font_size", fs)
+	for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(st, Color.WHITE)
+	var r := int(d / 2)
+	b.add_theme_stylebox_override("normal", UIS.box(bg, ring, 3, r, 0))
+	b.add_theme_stylebox_override("hover", UIS.box(bg, ring, 3, r, 0))
+	b.add_theme_stylebox_override("pressed", UIS.box(Color(184 / 255.0, 242 / 255.0, 76 / 255.0, 0.35), ring, 3, r, 0))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.pivot_offset = Vector2(d, d) / 2
+	return b
+
 ## A HUD button in the web style: dark glass with a coloured ring.
 func _hud_btn(t: String, ring: Color, radius: int, fs: int) -> Button:
 	var b := Button.new()
@@ -2460,9 +2513,25 @@ func _skill_hud() -> void:
 		var cd: float = skill_cd[i]
 		var il: Label = b.get_meta("icon")
 		var nl: Label = b.get_meta("name")
-		il.text = S.icon if cd <= 0.0 else str(ceili(cd))
+		var sh: ColorRect = b.get_meta("shade")
+		il.text = S.icon
 		nl.text = S.name
-		b.modulate = Color.WHITE if cd <= 0.0 else Color(0.65, 0.65, 0.65)
+		var full: float = maxf(0.1, float(S.cd) * cd_mul())
+		var p := clampf(cd / full, 0.0, 1.0)
+		sh.offset_top = -b.size.y * p
+		var active: bool = fx.has(skills[i])
+		var key := "a" if active else ("r" if cd <= 0.0 else "c")
+		if _skill_style_cache.get(i, "") != key:
+			_skill_style_cache[i] = key
+			var K := 1.6
+			var edge := UIS.LIME if active else (Color("ffb53c") if cd <= 0.0 else Color("6b5420"))
+			var sb := UIS.box(Color(42 / 255.0, 35 / 255.0, 16 / 255.0, 0.85), edge, 3, int(18 * K), 0)
+			if key != "c":
+				sb.shadow_color = Color(edge.r, edge.g, edge.b, 0.4)
+				sb.shadow_size = int(8 * K)
+			for st in ["normal", "hover", "pressed", "disabled"]:
+				b.add_theme_stylebox_override(st, sb)
+			b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 
 
 # =====================================================================
@@ -2487,7 +2556,7 @@ func _hunt_start() -> void:
 		b.node.queue_free()
 		b.shadow.queue_free()
 	hunt_birds.clear()
-	lbl_goals.visible = true
+	goals_panel.visible = true
 	_hunt_next(true)
 
 func _hunt_goal_text() -> String:
@@ -2524,11 +2593,12 @@ func _hunt_next(first: bool) -> void:
 		player.act("happy")
 
 func _hunt_render() -> void:
+	var icons := {"cricket": "🦗", "fly": "🪰", "golden": "✨", "beetle": "🪲"}
 	var lines: Array = ["LEVEL %d" % hunt.level]
 	for k in hunt.goal:
 		var g: int = mini(hunt.goal[k], hunt.got[k])
 		var done: bool = g >= hunt.goal[k]
-		lines.append("%s  %s" % [HUNT_NAMES[k][1].capitalize(), "done" if done else "%d/%d" % [g, hunt.goal[k]]])
+		lines.append("%s  %s" % [icons.get(k, "🐛"), "✅" if done else "%d / %d" % [g, hunt.goal[k]]])
 	lbl_goals.text = "\n".join(lines)
 
 func _hunt_free_spot() -> Vector3:
@@ -2775,7 +2845,7 @@ func _hunt_end() -> void:
 		return
 	state = "dead"
 	Sfx.play("win", 0.0, 0.0)
-	lbl_goals.visible = false
+	goals_panel.visible = false
 	var sc: int = hunt.score
 	var L: int = hunt.level
 	var nb := Save.set_best("hunt", sc)
@@ -2819,6 +2889,18 @@ func _run_prop(nm: String, at: Vector3, size: float, by_h := true) -> MeshInstan
 	mi.position = at - Vector3(0, 0.05 * size, 0)
 	return mi
 
+## A low log lying ACROSS all three lanes: you have to jump it.
+func _run_log(z: float) -> void:
+	var lg := _run_prop("hollow_log", Vector3(0, 0.0, z), 6.2, false)
+	var lb: AABB = run_meshes["hollow_log"].bb
+	var along_x: bool = lb.size.x >= lb.size.z
+	lg.rotation.y = 0.0 if along_x else PI * 0.5
+	var ln: float = maxf(lb.size.x, lb.size.z)
+	var dp: float = minf(lb.size.x, lb.size.z)
+	lg.scale = Vector3(6.2 / ln, 0.7 / lb.size.y, 0.8 / dp) if along_x else Vector3(0.8 / dp, 0.7 / lb.size.y, 6.2 / ln)
+	lg.position.y = -lb.position.y * lg.scale.y - 0.04
+	run_items.append({"kind": "log", "x": 0.0, "z": z, "h": 0.62, "wide": true, "node": lg})
+
 func _run_start() -> void:
 	psize = 0.65
 	apply_size()
@@ -2836,6 +2918,8 @@ func _run_start() -> void:
 	run_items.clear()
 	for lb in lane_btns:
 		lb.visible = true
+	btn_bite.visible = false
+	hp_panel.visible = false
 	for i in 6:
 		_run_tile(-i * 40.0)
 	cam.global_position = Vector3(0, 3.4, 7.0)
@@ -2888,9 +2972,8 @@ func _run_spawn() -> void:
 			var l2 := (lane + 1 + rng.randi() % 2) % 3
 			run_items.append({"kind": "rock", "x": LANES[l2], "z": z, "h": 1.0, "node": _run_prop("boulder", Vector3(LANES[l2], 0, z), rs, false)})
 	elif r < 0.62:
-		var lg := _run_prop("hollow_log", Vector3(0, 0.0, z), 6.2, false)
-		lg.rotation.y = PI * 0.5
-		run_items.append({"kind": "log", "x": 0.0, "z": z, "h": 0.62, "wide": true, "node": lg})
+		_run_log(z)
+
 	if run.dist > run.next_chest:
 		run.next_chest = run.dist + rng.randf_range(700.0, 1100.0)
 		var cl := rng.randi() % 3
@@ -3022,10 +3105,10 @@ func _run_tick(dt: float) -> void:
 			keep.append(it)
 	run_items = keep
 	lbl_level.text = "%d" % _run_score()
-	lbl_sub.text = "Hearts: %d   Bugs: %d   %d m" % [run.hearts, run.bugs, int(run.dist)]
+	lbl_sub.text = "🐛 %d  ·  %d m" % [run.bugs, int(run.dist)]
 	bar_xp.visible = false
 	bar_hp.visible = false
-	lbl_lives.visible = false
+	lbl_lives.text = "❤️".repeat(maxi(0, run.hearts)) + "🤍".repeat(maxi(0, 3 - run.hearts))
 
 func _run_over() -> void:
 	state = "dead"
@@ -3173,6 +3256,7 @@ func _bat_tick(dt: float) -> void:
 	_hud()
 	bar_xp.visible = false
 	lbl_lives.visible = false
+	sub_box.visible = false
 	lbl_level.text = "%d - %d" % [bat.wins[0], bat.wins[1]]
 	lbl_sub.text = "Round %d" % bat.round
 	boss_bar.value = maxf(0.0, opp.hp)
@@ -3499,98 +3583,129 @@ func _build_ui() -> void:
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.visible = false
 	uroot.add_child(hud)
-	# left: name and health in a dark pill
-	var lp := UIS.panel(Color(0.04, 0.1, 0.06, 0.72), 14, 8)
-	lp.position = Vector2(14, 10)
-	lp.custom_minimum_size = Vector2(250, 0)
+	# Sizes and colours copied from the web game's style sheet (game.html), times K
+	# (one web pixel on a phone held sideways is about 1.6 of our screen units).
+	var K := 1.6
+	var line := Color("2b4a36")
+	var glass := Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.72)
+	# health: name and bar
+	var lp := PanelContainer.new()
+	hp_panel = lp
+	lp.add_theme_stylebox_override("panel", UIS.box(glass, line, 1, int(12 * K), int(7 * K)))
+	lp.position = Vector2(12 * K, 10 * K)
+	lp.custom_minimum_size = Vector2(240 * K, 0)
 	lp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(lp)
-	var hpbox := UIS.vbox(4)
+	var hpbox := UIS.vbox(int(3 * K))
 	lp.add_child(hpbox)
-	lbl_name = UIS.label(Data.SPECIES[player.species].name, 14)
+	lbl_name = UIS.label(Data.SPECIES[player.species].name, int(12 * K), Color("9db7a2"))
+	lbl_name.clip_text = true
 	hpbox.add_child(lbl_name)
 	bar_hp = ProgressBar.new()
-	bar_hp.custom_minimum_size = Vector2(230, 12)
+	bar_hp.custom_minimum_size = Vector2(0, 10 * K)
 	bar_hp.show_percentage = false
-	bar_hp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 6))
-	bar_hp.add_theme_stylebox_override("fill", _box(UIS.LIME, Color(0, 0, 0, 0), 0, 6))
+	bar_hp.add_theme_stylebox_override("background", UIS.box(Color("0c1a12"), Color(0, 0, 0, 0), 0, int(6 * K), 0))
+	bar_hp.add_theme_stylebox_override("fill", UIS.box(Color("8fe85a"), Color(0, 0, 0, 0), 0, int(6 * K), 0))
 	hpbox.add_child(bar_hp)
-	# centre: world icon, level, title and size, XP and hearts
-	var mp := UIS.panel(Color(0.04, 0.1, 0.06, 0.72), 16, 8)
-	mp.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	mp.offset_left = -150
-	mp.offset_right = 150
-	mp.offset_top = 10
-	mp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	mp.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	hud.add_child(mp)
-	var mid := UIS.vbox(3)
+	# centre: the level box and, beside it, the growth bar and hearts
+	var top_mid := UIS.hbox(int(8 * K))
+	top_mid.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	top_mid.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	top_mid.offset_top = 10 * K
+	top_mid.alignment = BoxContainer.ALIGNMENT_CENTER
+	top_mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(top_mid)
+	var sc_box := PanelContainer.new()
+	sc_box.add_theme_stylebox_override("panel", UIS.box(glass, line, 1, int(14 * K), int(4 * K)))
+	sc_box.custom_minimum_size = Vector2(96 * K, 0)
+	sc_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_mid.add_child(sc_box)
+	var mid := UIS.vbox(0)
 	mid.alignment = BoxContainer.ALIGNMENT_CENTER
-	mp.add_child(mid)
-	lbl_level = UIS.label("Level 1", 26, UIS.LIME, true)
+	sc_box.add_child(mid)
+	lbl_level = UIS.label("Level 1", int(20 * K), UIS.LIME, true)
 	lbl_level.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(lbl_level)
-	lbl_sub = UIS.heading("", UIS.MUTED, 12)
+	lbl_sub = UIS.label("", int(10 * K), Color("9db7a2"))
+	lbl_sub.uppercase = true
+	lbl_sub.add_theme_constant_override("shadow_offset_y", 0)
 	lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(lbl_sub)
-	var xr := UIS.hbox(8)
+	sub_box = PanelContainer.new()
+	sub_box.add_theme_stylebox_override("panel", UIS.box(glass, Color(0, 0, 0, 0), 0, int(14 * K), int(5 * K)))
+	sub_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_mid.add_child(sub_box)
+	var xr := UIS.vbox(int(3 * K))
 	xr.alignment = BoxContainer.ALIGNMENT_CENTER
-	mid.add_child(xr)
+	sub_box.add_child(xr)
 	bar_xp = ProgressBar.new()
-	bar_xp.custom_minimum_size = Vector2(170, 10)
-	bar_xp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar_xp.custom_minimum_size = Vector2(110 * K, 8 * K)
 	bar_xp.show_percentage = false
-	bar_xp.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.5), Color(0, 0, 0, 0), 0, 5))
-	bar_xp.add_theme_stylebox_override("fill", _box(UIS.GOLD, Color(0, 0, 0, 0), 0, 5))
+	bar_xp.add_theme_stylebox_override("background", UIS.box(Color("0c1a12"), Color(0, 0, 0, 0), 0, int(5 * K), 0))
+	bar_xp.add_theme_stylebox_override("fill", UIS.box(Color("dcd844"), Color(0, 0, 0, 0), 0, int(5 * K), 0))
 	xr.add_child(bar_xp)
-	lbl_lives = UIS.label("", 15, Color(1, 0.4, 0.45))
+	lbl_lives = UIS.label("", int(13 * K), Color("ff8a7a"))
+	lbl_lives.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	xr.add_child(lbl_lives)
-	pw_bar = UIS.label("", 14, UIS.GOLD)
+	pw_bar = UIS.label("", int(13 * K), UIS.GOLD)
 	pw_bar.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	pw_bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	pw_bar.offset_left = -360
-	pw_bar.offset_right = 360
-	pw_bar.offset_top = 112
+	pw_bar.offset_left = -300 * K / 1.6
+	pw_bar.offset_right = 300 * K / 1.6
+	pw_bar.offset_top = 66 * K
 	pw_bar.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hud.add_child(pw_bar)
-	# right: pause, radar and FPS
-	var menu_btn := UIS.button("⏸", "dark", 22)
+	# pause, and the radar beside it
+	var menu_btn := Button.new()
+	menu_btn.text = "❚❚"
+	menu_btn.focus_mode = Control.FOCUS_NONE
+	menu_btn.add_theme_font_size_override("font_size", int(16 * K))
+	for st in ["normal", "hover", "pressed"]:
+		menu_btn.add_theme_stylebox_override(st, UIS.box(glass if st != "pressed" else Color(0.72, 0.95, 0.3, 0.35), line, 1, int(12 * K), 0))
+	menu_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	menu_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	menu_btn.offset_left = -66
-	menu_btn.offset_right = -14
-	menu_btn.offset_top = 10
-	menu_btn.offset_bottom = 62
+	menu_btn.offset_left = -(12 + 44) * K
+	menu_btn.offset_right = -12 * K
+	menu_btn.offset_top = 10 * K
+	menu_btn.offset_bottom = (10 + 44) * K
 	menu_btn.pressed.connect(func():
 		if state == "play":
+			_joy_reset()
 			state = "paused"
 			_show("pause"))
 	hud.add_child(menu_btn)
 	radar = preload("res://scripts/radar.gd").new()
 	radar.g = self
 	radar.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	radar.offset_left = -136
-	radar.offset_right = -14
-	radar.offset_top = 70
-	radar.offset_bottom = 192
+	radar.offset_left = -(12 + 54 + 86) * K
+	radar.offset_right = -(12 + 54) * K
+	radar.offset_top = 8 * K
+	radar.offset_bottom = (8 + 86) * K
 	radar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(radar)
 	radar.visible = mode == "world"
-	lbl_fps = UIS.label("", 13, Color(0.8, 1, 0.8))
+	lbl_fps = UIS.label("", 12, Color(0.8, 1, 0.8))
 	lbl_fps.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	lbl_fps.offset_left = -200
-	lbl_fps.offset_right = -76
-	lbl_fps.offset_top = 22
+	lbl_fps.offset_left = -120
+	lbl_fps.offset_right = -12 * K
+	lbl_fps.offset_top = (10 + 46) * K
 	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_fps.visible = show_stats
 	hud.add_child(lbl_fps)
 
-	lbl_goals = _label("", 20, Color(1, 1, 1))
-	lbl_goals.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	lbl_goals.offset_left = -300
-	lbl_goals.offset_right = -20
-	lbl_goals.offset_top = 80
-	lbl_goals.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	lbl_goals.visible = false
-	hud.add_child(lbl_goals)
+	# Bug Hunt shopping list (web: gold-edged glass card, top right)
+	lbl_goals = UIS.label("", int(15 * K), Color.WHITE)
+	var gp := PanelContainer.new()
+	gp.add_theme_stylebox_override("panel", UIS.box(Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.78), Color(1, 0.83, 0.28, 0.5), 2, int(18 * K), int(9 * K)))
+	gp.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	gp.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	gp.offset_right = -12 * K
+	gp.offset_top = (12 + 54) * K
+	gp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gp.add_child(lbl_goals)
+	hud.add_child(gp)
+	goals_panel = gp
+	gp.visible = false
 
 	lbl_stats = _label("", 13, Color(0.85, 1, 0.85))
 	lbl_stats.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
@@ -3601,109 +3716,124 @@ func _build_ui() -> void:
 	lbl_stats.visible = show_stats
 	uroot.add_child(lbl_stats)
 
-	lbl_say = _label("", 26)
+	# messages: Bungee, white with a dark drop, about a quarter of the way down
+	lbl_say = UIS.label("", int(15 * K), Color.WHITE, true)
+	lbl_say.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
+	lbl_say.add_theme_constant_override("shadow_offset_x", 0)
+	lbl_say.add_theme_constant_override("shadow_offset_y", int(3 * K))
 	lbl_say.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	lbl_say.offset_top = 196
-	lbl_say.offset_left = -420
-	lbl_say.offset_right = 420
+	lbl_say.offset_top = 720 * 0.3
+	lbl_say.offset_left = -460
+	lbl_say.offset_right = 460
 	lbl_say.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl_say.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_say.visible = false
 	uroot.add_child(lbl_say)
 
-	# boss bar
+	# boss bar: gold-edged, red fill
 	boss_panel = VBoxContainer.new()
 	boss_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	boss_panel.offset_top = 160
-	boss_panel.offset_left = -300
-	boss_panel.offset_right = 300
+	boss_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	boss_panel.offset_top = (8 + 64) * K + 30
+	boss_panel.offset_left = -260 * K
+	boss_panel.offset_right = 260 * K
 	boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	boss_panel.visible = false
+	boss_panel.add_theme_constant_override("separation", 8)
 	hud.add_child(boss_panel)
-	boss_name_lbl = _label("", 22, Color(1, 0.84, 0.28))
+	boss_name_lbl = UIS.label("", int(17 * K), Color("ffd84a"), true)
+	boss_name_lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	boss_name_lbl.add_theme_constant_override("shadow_offset_y", 3)
 	boss_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	boss_panel.add_child(boss_name_lbl)
 	boss_bar = ProgressBar.new()
-	boss_bar.custom_minimum_size = Vector2(600, 20)
+	boss_bar.custom_minimum_size = Vector2(0, 20 * K)
 	boss_bar.show_percentage = false
 	boss_bar.value = 100
-	boss_bar.add_theme_stylebox_override("background", _box(Color(0, 0, 0, 0.6), Color(1, 0.84, 0.28), 2, 10))
-	boss_bar.add_theme_stylebox_override("fill", _box(Color(1, 0.35, 0.2), Color(0, 0, 0, 0), 0, 10))
+	boss_bar.add_theme_stylebox_override("background", UIS.box(Color(20 / 255.0, 8 / 255.0, 8 / 255.0, 0.75), Color("ffd84a"), 3, int(12 * K), 0))
+	boss_bar.add_theme_stylebox_override("fill", UIS.box(Color("ff5a30"), Color(0, 0, 0, 0), 0, int(12 * K), 0))
 	boss_panel.add_child(boss_bar)
 
-	# touch controls
+	# touch controls (web: #joy, .cbtn, .skillbtn)
 	joy_base = Panel.new()
-	joy_base.add_theme_stylebox_override("panel", _box(Color(1, 1, 1, 0.12), Color(1, 1, 1, 0.35), 3, 80))
-	joy_base.size = Vector2(160, 160)
+	joy_base.add_theme_stylebox_override("panel", UIS.box(Color(1, 1, 1, 0.07), Color(1, 1, 1, 0.18), 2, int(65 * K), 0))
+	joy_base.size = Vector2(130, 130) * K
 	joy_base.visible = false
 	joy_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(joy_base)
 	joy_knob = Panel.new()
-	joy_knob.add_theme_stylebox_override("panel", _box(Color(1, 1, 1, 0.5), Color(1, 1, 1, 0.8), 2, 40))
-	joy_knob.size = Vector2(70, 70)
+	joy_knob.add_theme_stylebox_override("panel", UIS.box(Color(184 / 255.0, 242 / 255.0, 76 / 255.0, 0.55), Color(1, 1, 1, 0.4), 2, int(30 * K), 0))
+	joy_knob.size = Vector2(60, 60) * K
 	joy_knob.visible = false
 	joy_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(joy_knob)
-	var jb := _hud_btn("⤴️\nJUMP", UIS.LIME, 60, 18)
+	var pad := 14 * K
+	var jb := _round_btn("⤒", 78 * K, Color(184 / 255.0, 242 / 255.0, 76 / 255.0, 0.25), UIS.LIME, int(26 * K))
 	jb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	jb.offset_left = -150
-	jb.offset_top = -150
-	jb.offset_right = -30
-	jb.offset_bottom = -30
-	jb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	jb.offset_right = -pad
+	jb.offset_left = -pad - 78 * K
+	jb.offset_bottom = -pad
+	jb.offset_top = -pad - 78 * K
 	btn_jump = jb
 	hud.add_child(jb)
-	var bb := _hud_btn("🦷\nBITE", UIS.ORANGE, 52, 18)
+	var bb := _round_btn("🦷", 64 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.7), Color(1, 1, 1, 0.25), int(22 * K))
 	bb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	bb.offset_left = -278
-	bb.offset_top = -126
-	bb.offset_right = -174
-	bb.offset_bottom = -22
-	bb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bb.offset_right = -pad - (78 + 10) * K
+	bb.offset_left = bb.offset_right - 64 * K
+	bb.offset_bottom = -pad
+	bb.offset_top = -pad - 64 * K
 	btn_bite = bb
 	hud.add_child(bb)
-	# runner: left and right lane buttons
+	# runner: left and right lane buttons, bottom left
 	for i in 2:
-		var lb := _hud_btn("◀" if i == 0 else "▶", Color(1, 1, 1, 0.7), 24, 40)
+		var lb := _round_btn("‹" if i == 0 else "›", 64 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.7), Color(1, 1, 1, 0.25), int(44 * K))
 		lb.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-		lb.offset_left = 30 + i * 150
-		lb.offset_right = 150 + i * 150
-		lb.offset_top = -150
-		lb.offset_bottom = -40
-		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.offset_left = pad + i * (64 + 10) * K
+		lb.offset_right = lb.offset_left + 64 * K
+		lb.offset_bottom = -pad
+		lb.offset_top = -pad - 64 * K
 		lb.visible = false
 		hud.add_child(lb)
 		lane_btns.append(lb)
-	# three skill buttons above BITE and JUMP
+	# three skill buttons in a row above BITE and JUMP
+	var sw := 70 * K
+	var sg := 8 * K
 	for i in 3:
-		var sb := _hud_btn("", UIS.GOLD, 18, 13)
+		var sb := Button.new()
+		sb.focus_mode = Control.FOCUS_NONE
+		sb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sb.clip_contents = true
 		sb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-		sb.offset_left = -372 + i * 116
-		sb.offset_right = -276 + i * 116
-		sb.offset_top = -258
-		sb.offset_bottom = -170
-		var kn := UIS.label(str(i + 1), 11, UIS.MUTED)
-		kn.position = Vector2(8, 4)
-		kn.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		sb.add_child(kn)
-		var sv := UIS.vbox(0)
+		sb.offset_right = -pad - (2 - i) * (sw + sg)
+		sb.offset_left = sb.offset_right - sw
+		sb.offset_bottom = -pad - 78 * K - 10 * K
+		sb.offset_top = sb.offset_bottom - sw
+		var cd_shade := ColorRect.new()
+		cd_shade.color = Color(0, 0, 0, 0.6)
+		cd_shade.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+		cd_shade.offset_top = 0
+		cd_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sb.add_child(cd_shade)
+		var sv := UIS.vbox(int(2 * K))
 		sv.set_anchors_preset(Control.PRESET_FULL_RECT)
 		sv.alignment = BoxContainer.ALIGNMENT_CENTER
 		sv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sb.add_child(sv)
-		var il := UIS.label("", 28)
+		var il := UIS.label("", int(24 * K), Color("ffb53c"))
 		il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		il.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sv.add_child(il)
-		var nl := UIS.label("", 12)
+		var nl := UIS.label("", int(9.5 * K), UIS.TEXT)
 		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		nl.add_theme_constant_override("shadow_offset_y", 0)
 		nl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		sv.add_child(nl)
 		sb.set_meta("icon", il)
 		sb.set_meta("name", nl)
-		sb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sb.set_meta("shade", cd_shade)
 		hud.add_child(sb)
 		skill_btns.append(sb)
+	_skill_style_cache = {}
 
 	_build_home()
 	_build_starter()
@@ -3716,7 +3846,7 @@ func _build_ui() -> void:
 
 	# ---- cards ----
 	var cwrap := ColorRect.new()
-	cwrap.color = Color(0.02, 0.05, 0.03, 0.55)
+	cwrap.color = Color(6 / 255.0, 10 / 255.0, 8 / 255.0, 0.72)
 	cwrap.set_anchors_preset(Control.PRESET_FULL_RECT)
 	cwrap.visible = false
 	uroot.add_child(cwrap)
@@ -3726,10 +3856,13 @@ func _build_ui() -> void:
 	cp.alignment = BoxContainer.ALIGNMENT_CENTER
 	cp.add_theme_constant_override("separation", 6)
 	cwrap.add_child(cp)
-	cards_title = UIS.label("", 36, UIS.GOLD, true)
+	cards_title = UIS.label("", 50, Color("ffd447"), true)
+	cards_title.add_theme_color_override("font_shadow_color", Color("6a3a08"))
+	cards_title.add_theme_constant_override("shadow_offset_x", 0)
+	cards_title.add_theme_constant_override("shadow_offset_y", 5)
 	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cp.add_child(cards_title)
-	cards_sub = UIS.label("", 17)
+	cards_sub = UIS.label("", 24)
 	cards_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cp.add_child(cards_sub)
 	var gap := Control.new()
@@ -3749,37 +3882,72 @@ func _build_home() -> void:
 	root.visible = false
 	uroot.add_child(root)
 	panels["home"] = root
-	# title
-	var tv := UIS.vbox(0)
-	tv.position = Vector2(26, 14)
-	root.add_child(tv)
-	var t1 := UIS.label("Tiny", 38, UIS.LIME, true)
-	tv.add_child(t1)
-	var t2 := UIS.label("Titans", 76, Color("ffb52e"), true)
-	t2.add_theme_color_override("font_outline_color", Color("7a3f08"))
-	t2.add_theme_constant_override("outline_size", 6)
-	t2.position.y = -18
-	tv.add_child(t2)
-	var sub := UIS.label("Grow small. Fight big. Five worlds, five bosses and one Mantis King.", 17)
-	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sub.custom_minimum_size = Vector2(560, 0)
-	tv.add_child(sub)
+	# the web's dark wash on the left, so the cards read clearly over the world
+	var wash := TextureRect.new()
+	var wg := Gradient.new()
+	wg.offsets = PackedFloat32Array([0.0, 0.38, 0.62, 0.75])
+	wg.colors = PackedColorArray([Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.92), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.78), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.15), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.0)])
+	var wt := GradientTexture2D.new()
+	wt.gradient = wg
+	wt.fill_from = Vector2(0, 0.5)
+	wt.fill_to = Vector2(1, 0.5)
+	wt.width = 256
+	wt.height = 4
+	wash.texture = wt
+	wash.stretch_mode = TextureRect.STRETCH_SCALE
+	wash.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	wash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	wash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(wash)
+	var K := 1.6
+	# logo: TINY spaced out in lime over TITANS in the shaded font, tilted a little
+	var logo := Control.new()
+	logo.position = Vector2(14 * K, 12 * K)
+	logo.rotation = deg_to_rad(-3)
+	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(logo)
+	var tiny_f := FontVariation.new()
+	tiny_f.base_font = UIS.title_font()
+	tiny_f.spacing_glyph = int(18 * K * 0.32)
+	var t1 := Label.new()
+	t1.text = "TINY"
+	t1.add_theme_font_override("font", tiny_f)
+	t1.add_theme_font_size_override("font_size", int(19 * K))
+	t1.add_theme_color_override("font_color", Color("bff36a"))
+	t1.add_theme_color_override("font_shadow_color", Color("1d4a14"))
+	t1.add_theme_constant_override("shadow_offset_x", 0)
+	t1.add_theme_constant_override("shadow_offset_y", int(3 * K))
+	t1.position = Vector2(0.2 * 19 * K, 0)
+	logo.add_child(t1)
+	var shade_f: FontFile = load("res://assets/fonts/bungee_shade.woff2")
+	var t2 := Label.new()
+	t2.text = "TITANS"
+	t2.add_theme_font_override("font", shade_f)
+	t2.add_theme_font_size_override("font_size", int(42 * K))
+	t2.add_theme_color_override("font_color", Color("ffcf3f"))
+	t2.add_theme_color_override("font_shadow_color", Color("8a4b0e"))
+	t2.add_theme_constant_override("shadow_offset_x", 0)
+	t2.add_theme_constant_override("shadow_offset_y", int(4 * K))
+	t2.position = Vector2(0, 19 * K * 0.95)
+	logo.add_child(t2)
 	# the four game modes
 	var grid := GridContainer.new()
 	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 12)
-	grid.position = Vector2(20, 238)
+	grid.add_theme_constant_override("h_separation", int(10 * K))
+	grid.add_theme_constant_override("v_separation", int(10 * K))
+	grid.position = Vector2(16 * K, 112 * K)
 	root.add_child(grid)
 	var modes := [
-		["🏃", "Endless Runner", "Dodge rocks, jump logs, grab bugs. How far can you go?", Color("ff9a3a"), "runner"],
-		["🌍", "Open World", "Five worlds, five bosses. Grow to level 80 and take on each world's boss!", Color("5fd35f"), "world"],
-		["🐛", "Bug Hunt", "Catch the bugs on your list to climb the levels. Great for little hunters!", Color("ffd23a"), "hunt"],
-		["⚔️", "Creature Battles", "Fight a wild creature in the arena. Best of 3 rounds.", Color("ff5a5a"), "battle"],
+		["🏃", "Endless Runner", "Dodge rocks, grab bugs.", Color("ff9a3a"), "runner"],
+		["🌍", "Open World", "Five worlds, five bosses.", Color("8fe04a"), "world"],
+		["🐛", "Bug Hunt", "Catch the bugs on your list.", Color("ffd447"), "hunt"],
+		["⚔️", "Creature Battles", "Best of 3 rounds.", Color("ff6a5a"), "battle"],
 	]
+	mode_best = {}
 	for md in modes:
 		var card := _mode_card(md[0], md[1], md[2], md[3])
 		var key: String = md[4]
+		mode_best[key] = card.get_meta("best")
 		card.pressed.connect(func():
 			Sfx.play("click", -6.0, 0.0)
 			if key == "world":
@@ -3788,71 +3956,95 @@ func _build_home() -> void:
 			else:
 				_go({"mode": key}))
 		grid.add_child(card)
-	home_best = UIS.label("", 13, UIS.MUTED)
-	home_best.position = Vector2(26, 450)
+	home_best = UIS.label("", int(12 * K), Color("9db7a2"))
+	home_best.position = Vector2(18 * K, 112 * K + 2 * 70 * K + 22 * K)
 	root.add_child(home_best)
 	# settings, top right
-	var gear := UIS.button("⚙️", "dark", 22)
+	var gear := _round_btn("⚙️", 46 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), int(20 * K))
+	gear.mouse_filter = Control.MOUSE_FILTER_STOP
 	gear.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	gear.offset_left = -70
-	gear.offset_right = -16
-	gear.offset_top = 14
-	gear.offset_bottom = 66
+	gear.offset_left = -(14 + 46) * K
+	gear.offset_right = -14 * K
+	gear.offset_top = 12 * K
+	gear.offset_bottom = (12 + 46) * K
 	gear.pressed.connect(func(): _show("settings"))
 	root.add_child(gear)
-	var hint := UIS.label("Drag to spin  ·  tap to say hi", 13, Color(1, 1, 1, 0.75))
-	hint.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint.offset_left = 0
-	hint.offset_right = 360
-	hint.offset_top = 22
+	var hint := PanelContainer.new()
+	hint.add_theme_stylebox_override("panel", UIS.box(Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.45), Color(0, 0, 0, 0), 0, 40, int(4 * K)))
+	hint.anchor_left = 0.71
+	hint.anchor_right = 0.71
+	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hint.offset_top = 14 * K
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hl := UIS.label("Drag to spin · tap to say hi", int(12 * K), Color(1, 1, 1, 0.7))
+	hint.add_child(hl)
 	root.add_child(hint)
-	# arrows either side of the creature
+	# round arrows either side of the creature
 	for i in 2:
-		var ab := UIS.button("‹" if i == 0 else "›", "dark", 34)
-		ab.anchor_left = 0.5 if i == 0 else 0.86
+		var ab := _round_btn("‹" if i == 0 else "›", 50 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), int(34 * K))
+		ab.mouse_filter = Control.MOUSE_FILTER_STOP
+		ab.anchor_left = 0.5 if i == 0 else 0.92
 		ab.anchor_right = ab.anchor_left
-		ab.anchor_top = 0.42
-		ab.anchor_bottom = 0.42
-		ab.offset_left = 0
-		ab.offset_right = 56
-		ab.offset_top = -35
-		ab.offset_bottom = 35
+		ab.anchor_top = 0.33
+		ab.anchor_bottom = 0.33
+		ab.offset_left = -25 * K
+		ab.offset_right = 25 * K
+		ab.offset_top = -25 * K
+		ab.offset_bottom = 25 * K
 		ab.pressed.connect(_cycle_creature.bind(-1 if i == 0 else 1))
 		root.add_child(ab)
-	# creature card, bottom right
-	var card := UIS.panel(UIS.PANEL, 18, 14)
+	# the creature's plate, bottom right: gold edge, name, skills and two buttons
+	var card := PanelContainer.new()
+	var psb := UIS.box(Color(14 / 255.0, 29 / 255.0, 20 / 255.0, 0.92), Color(1, 207 / 255.0, 63 / 255.0, 0.35), 2, int(18 * K), int(11 * K))
+	psb.shadow_color = Color(0, 0, 0, 0.45)
+	psb.shadow_size = 16
+	psb.shadow_offset = Vector2(0, 8)
+	card.add_theme_stylebox_override("panel", psb)
 	card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	card.offset_left = -560
-	card.offset_right = -20
-	card.offset_top = -250
-	card.offset_bottom = -20
+	card.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	card.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	card.custom_minimum_size = Vector2(400 * K, 0)
+	card.offset_right = -16 * K
+	card.offset_bottom = -14 * K
 	root.add_child(card)
-	var cv := UIS.vbox(6)
+	var cv := UIS.vbox(int(5 * K))
 	card.add_child(cv)
-	home_name = UIS.label("", 26, UIS.TEXT)
+	home_name = UIS.label("", int(20 * K), Color.WHITE, true)
 	cv.add_child(home_name)
-	home_blurb = UIS.label("", 14, UIS.MUTED)
+	home_blurb = UIS.label("", int(12 * K), Color("9db7a2"))
 	home_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	home_blurb.add_theme_constant_override("shadow_offset_y", 0)
 	cv.add_child(home_blurb)
-	home_chips = UIS.hbox(6)
+	home_chips = HFlowContainer.new()
+	home_chips.add_theme_constant_override("h_separation", int(6 * K))
+	home_chips.add_theme_constant_override("v_separation", int(4 * K))
 	cv.add_child(home_chips)
-	home_stats = UIS.hbox(10)
+	home_stats = UIS.hbox(int(8 * K))
 	cv.add_child(home_stats)
-	var brow := UIS.hbox(10)
+	var brow := UIS.hbox(int(8 * K))
 	cv.add_child(brow)
-	var bc := UIS.button("🎒  Creatures", "primary", 18)
+	var bc := UIS.button("🎒  Creatures", "primary", int(14 * K))
 	bc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bc.custom_minimum_size = Vector2(0, 46)
+	bc.custom_minimum_size = Vector2(0, 36 * K)
+	for st in ["normal", "hover", "pressed"]:
+		bc.add_theme_stylebox_override(st, UIS.box(UIS.LIME.darkened(0.1 if st == "pressed" else 0.0), Color(0, 0, 0, 0), 0, int(14 * K), 0))
 	bc.pressed.connect(func(): _open_lab_tab("creatures"))
 	brow.add_child(bc)
-	var be := UIS.button("🎨  Edit", "dark", 18)
+	var be := UIS.button("🎨  Edit", "dark", int(14 * K))
 	be.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	be.custom_minimum_size = Vector2(0, 46)
+	be.custom_minimum_size = Vector2(0, 36 * K)
+	for st in ["normal", "hover", "pressed"]:
+		be.add_theme_stylebox_override(st, UIS.box(Color(1, 1, 1, 0.08 if st != "pressed" else 0.16), Color(1, 1, 1, 0.15), 1, int(14 * K), 0))
 	be.pressed.connect(func(): _open_lab_tab("edit"))
 	brow.add_child(be)
-	home_boss = UIS.button("", Color("ff6a4a"), 16)
-	home_boss.position = Vector2(20, 460)
-	home_boss.custom_minimum_size = Vector2(552, 58)
+	home_boss = UIS.button("", Color("ffc83a"), int(14 * K))
+	for st in ["normal", "hover", "pressed"]:
+		var mb := UIS.box(Color("2a3a1e") if st != "pressed" else Color("3a4a2e"), Color("ffc83a"), 2, int(16 * K), int(8 * K))
+		home_boss.add_theme_stylebox_override(st, mb)
+	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
+		home_boss.add_theme_color_override(st, Color("ffd447"))
+	home_boss.position = Vector2(16 * K, 112 * K + 2 * 70 * K + 46 * K)
+	home_boss.custom_minimum_size = Vector2(2 * 220 * K + 10 * K, 48 * K)
 	home_boss.pressed.connect(func():
 		var nxt := mini(3, Save.mantis_stage() + 1)
 		_go({"mode": "throne", "stage": nxt}))
@@ -3861,39 +4053,53 @@ func _build_home() -> void:
 
 ## A game-mode card: coloured icon tile, name and a line about it.
 func _mode_card(icon: String, nm: String, desc: String, col: Color) -> Button:
+	var K := 1.6
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(270, 92)
-	b.add_theme_stylebox_override("normal", UIS.box(Color(0.07, 0.14, 0.1, 0.88), Color(1, 1, 1, 0.1), 1, 16))
-	b.add_theme_stylebox_override("hover", UIS.box(Color(0.1, 0.19, 0.13, 0.92), Color(col.r, col.g, col.b, 0.8), 2, 16))
-	b.add_theme_stylebox_override("pressed", UIS.box(Color(0.12, 0.22, 0.15, 0.95), col, 2, 16))
+	b.clip_contents = true
+	b.custom_minimum_size = Vector2(220 * K, 70 * K)
+	var bg := Color(22 / 255.0, 42 / 255.0, 30 / 255.0, 0.95)
+	b.add_theme_stylebox_override("normal", UIS.box(bg, Color(1, 1, 1, 0.08), 2, int(18 * K)))
+	b.add_theme_stylebox_override("hover", UIS.box(bg, col, 2, int(18 * K)))
+	b.add_theme_stylebox_override("pressed", UIS.box(bg.lightened(0.06), col, 2, int(18 * K)))
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	var h := UIS.hbox(12)
-	h.set_anchors_preset(Control.PRESET_FULL_RECT)
-	h.offset_left = 12
-	h.offset_right = -10
-	h.offset_top = 10
-	h.offset_bottom = -10
-	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	b.add_child(h)
+	# the soft coloured circle in the corner
+	var blob := Panel.new()
+	blob.add_theme_stylebox_override("panel", UIS.box(Color(col.r, col.g, col.b, 0.1), Color(0, 0, 0, 0), 0, int(55 * K), 0))
+	blob.size = Vector2(110, 110) * K
+	blob.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	blob.offset_left = -80 * K
+	blob.offset_top = -70 * K
+	blob.offset_right = 30 * K
+	blob.offset_bottom = 40 * K
+	blob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(blob)
 	var tile := PanelContainer.new()
-	tile.add_theme_stylebox_override("panel", UIS.box(Color(col.r, col.g, col.b, 0.22), Color(col.r, col.g, col.b, 0.7), 1, 10, 4))
-	tile.custom_minimum_size = Vector2(40, 40)
-	tile.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	tile.add_theme_stylebox_override("panel", UIS.box(Color(0.05, 0.1, 0.07).lerp(col, 0.22), Color(col.r, col.g, col.b, 0.6), 2, int(12 * K), 0))
+	tile.position = Vector2(12 * K, 12 * K)
+	tile.size = Vector2(38, 38) * K
+	tile.custom_minimum_size = Vector2(38, 38) * K
 	tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var il := UIS.label(icon, 20)
+	var il := UIS.label(icon, int(20 * K))
 	il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	il.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	tile.add_child(il)
-	h.add_child(tile)
-	var v := UIS.vbox(2)
-	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.add_child(tile)
+	var v := UIS.vbox(int(1 * K))
+	v.position = Vector2(60 * K, 11 * K)
+	v.size = Vector2(150 * K, 50 * K)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(v)
-	v.add_child(UIS.label(nm, 16))
-	var d := UIS.label(desc, 12, UIS.MUTED)
-	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.add_child(v)
+	var n := UIS.label(nm, int(15 * K), Color.WHITE, true)
+	v.add_child(n)
+	var d := UIS.label(desc, int(11.5 * K), Color("9db7a2"))
 	d.add_theme_constant_override("shadow_offset_y", 0)
+	d.clip_text = true
 	v.add_child(d)
+	var best := UIS.label("", int(11 * K), col)
+	best.add_theme_constant_override("shadow_offset_y", 0)
+	v.add_child(best)
+	b.set_meta("best", best)
 	return b
 
 func _build_settings() -> void:
@@ -3938,7 +4144,7 @@ func _place_on_podium() -> void:
 	podium.position = Vector3(0, gy, 0)
 	podium.scale = Vector3(f * 0.62, f * 0.62, f * 0.62)
 	podium.visible = true
-	player.position = Vector3(0, gy + 0.45 * f * 0.62, 0)
+	player.position = Vector3(0, gy + 0.49 * f * 0.62, 0)
 
 ## Home screen arrows: step through the creatures you have.
 func _cycle_creature(step: int) -> void:
@@ -3963,35 +4169,42 @@ func _show_home() -> void:
 	player.dead = false
 	player.play("idle")
 	var S: Dictionary = Data.SPECIES[player.species]
-	home_name.text = S.name
+	home_name.text = Save.display_name(player.species)
 	home_blurb.text = S.blurb
 	for c in home_chips.get_children():
 		c.queue_free()
 	var L := Save.loadout(player.species)
+	var pill := func(t: String, fg: Color, bgc: Color, edge: Color) -> PanelContainer:
+		var pc := PanelContainer.new()
+		pc.add_theme_stylebox_override("panel", UIS.box(bgc, edge, 1, 40, 5))
+		var lb := UIS.label(t, 21, fg)
+		lb.add_theme_constant_override("shadow_offset_y", 0)
+		pc.add_child(lb)
+		pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		return pc
 	for k in L.skills:
-		home_chips.add_child(UIS.chip("%s %s" % [Data.SKILLS[k].icon, Data.SKILLS[k].name]))
+		home_chips.add_child(pill.call("%s %s" % [Data.SKILLS[k].icon, Data.SKILLS[k].name], Color("ffb53c"), Color("2a2310"), Color("6b5420")))
 	if L.artifact != "":
-		home_chips.add_child(UIS.chip("💎 " + Data.ARTIFACTS[L.artifact].name, Data.RARITY[Data.ARTIFACTS[L.artifact].rarity].color))
+		var rc: Color = Data.RARITY[Data.ARTIFACTS[L.artifact].rarity].color
+		home_chips.add_child(pill.call("💎 " + Data.ARTIFACTS[L.artifact].name, rc.lightened(0.3), Color(rc.r, rc.g, rc.b, 0.15), Color(rc.r, rc.g, rc.b, 0.6)))
 	if L.skills.is_empty():
-		home_chips.add_child(UIS.chip("No skills yet: pick 3 in Edit", UIS.MUTED))
+		home_chips.add_child(pill.call("Pick 3 skills in Edit", Color("9db7a2"), Color(1, 1, 1, 0.05), Color(1, 1, 1, 0.15)))
 	for c in home_stats.get_children():
 		c.queue_free()
 	var names := ["SPEED", "JUMP", "STRENGTH", "STEALTH", "DEFENSE"]
 	for i in 5:
 		var sv := UIS.vbox(2)
 		sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sv.add_child(UIS.heading(names[i], UIS.MUTED, 10))
-		sv.add_child(UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 6.0))
+		var hl := UIS.label(names[i], 16, Color("9db7a2"))
+		hl.add_theme_constant_override("shadow_offset_y", 0)
+		sv.add_child(hl)
+		sv.add_child(UIS.bar(S.stats[i] * 10.0, Color("b8e04a"), 11.0))
 		home_stats.add_child(sv)
-	var bests: Array = []
-	if Save.best("runner") > 0:
-		bests.append("Runner best %d" % Save.best("runner"))
-	if Save.best("hunt") > 0:
-		bests.append("Bug Hunt best %d" % Save.best("hunt"))
-	if Save.stat("wins") > 0:
-		bests.append("%d battles won" % Save.stat("wins"))
-	bests.append("%d stars" % Save.total_stars())
-	home_best.text = "   ·   ".join(bests)
+	(mode_best.runner as Label).text = "Best %d" % Save.best("runner") if Save.best("runner") > 0 else ""
+	(mode_best.hunt as Label).text = "Best %d" % Save.best("hunt") if Save.best("hunt") > 0 else ""
+	(mode_best.battle as Label).text = "%d wins" % Save.stat("wins") if Save.stat("wins") > 0 else ""
+	(mode_best.world as Label).text = "⭐ %d stars" % Save.total_stars() if Save.total_stars() > 0 else ""
+	home_best.text = ""
 	home_boss.visible = Save.all_worlds_beaten() or test_tools
 	if home_boss.visible:
 		var nxt := mini(3, Save.mantis_stage() + 1)
@@ -5046,6 +5259,8 @@ func _hud() -> void:
 		bar_xp.visible = false
 		lbl_lives.visible = false
 		bar_hp.visible = false
+		hp_panel.visible = false
+		sub_box.visible = false
 		return
 	radar.visible = mode == "world"
 	lbl_level.text = "%s Level %d" % [WORLD_LOOK.get(W.key, WORLD_LOOK.forest)[0], lvl + 1]
@@ -5053,7 +5268,7 @@ func _hud() -> void:
 	var hi := LEVELS[mini(lvl + 1, MAXLVL - 1)]
 	bar_xp.value = 100.0 if lvl >= MAXLVL - 1 else clampf((psize - lo) / maxf(0.0001, hi - lo), 0.0, 1.0) * 100.0
 	lbl_sub.text = "%s  ·  SIZE %.1f%s" % [TITLES[mini(11, lvl * 12 / MAXLVL)].to_upper(), psize, "  ·  TITAN MODE" if titan() else ""]
-	lbl_lives.text = "❤️".repeat(maxi(0, lives))
+	lbl_lives.text = "❤️".repeat(maxi(0, lives)) + "🤍".repeat(maxi(0, 3 - lives))
 
 # =====================================================================
 # Graphics quality
@@ -5127,24 +5342,29 @@ func _input(e: InputEvent) -> void:
 			player.rotation.y += e.relative.x * 0.012
 			drag_moved += absf(e.relative.x) + absf(e.relative.y)
 		return
+	# a finger lifted while a card or menu was up must still let go of the stick
+	if e is InputEventScreenTouch and not e.pressed and e.index == joy_index:
+		_joy_reset()
+		return
 	if state != "play":
+		if joy_index != -1:
+			_joy_reset()
 		return
 	var vw := get_viewport().get_visible_rect().size
 	if e is InputEventScreenTouch:
 		# both thumbs at once: the buttons are checked by position so a second finger always works
 		if e.pressed and btn_jump.get_global_rect().grow(16).has_point(e.position):
 			want_jump = true
-			btn_jump.modulate = Color(1.3, 1.3, 1.3)
-			get_tree().create_timer(0.12).timeout.connect(func(): btn_jump.modulate = Color.WHITE)
+			_press_fx(btn_jump)
 			return
 		if e.pressed and btn_bite.get_global_rect().grow(16).has_point(e.position):
 			want_bite = true
-			btn_bite.modulate = Color(1.3, 1.3, 1.3)
-			get_tree().create_timer(0.12).timeout.connect(func(): btn_bite.modulate = Color.WHITE)
+			_press_fx(btn_bite)
 			return
 		for i in skill_btns.size():
 			if e.pressed and skill_btns[i].visible and skill_btns[i].get_global_rect().grow(8).has_point(e.position):
 				use_skill(i)
+				_press_fx(skill_btns[i])
 				return
 		if mode == "runner":
 			for i in lane_btns.size():
@@ -5192,6 +5412,20 @@ func _input(e: InputEvent) -> void:
 		elif e.keycode == KEY_F or e.keycode == KEY_J:
 			want_bite = true
 
+func _press_fx(b: Control) -> void:
+	b.scale = Vector2.ONE * 0.92
+	b.modulate = Color(1.25, 1.35, 1.1)
+	var tw := create_tween()
+	tw.tween_property(b, "scale", Vector2.ONE, 0.14)
+	tw.parallel().tween_property(b, "modulate", Color.WHITE, 0.14)
+
+func _joy_reset() -> void:
+	joy_index = -1
+	joy_vec = Vector2.ZERO
+	if joy_base:
+		joy_base.visible = false
+		joy_knob.visible = false
+
 func _unhandled_input(e: InputEvent) -> void:
 	if state == "cards" and e is InputEventKey and e.pressed:
 		if e.keycode >= KEY_1 and e.keycode <= KEY_3:
@@ -5220,6 +5454,9 @@ func _autotest() -> void:
 		await get_tree().create_timer(3.0).timeout
 		await shot.call(mode + "2")
 		if mode == "runner":
+			_run_log(player.position.z - 7.0)
+			await get_tree().create_timer(0.15).timeout
+			await shot.call("runner_log")
 			run.hearts = 1
 			inv = 0.0
 			_run_over()

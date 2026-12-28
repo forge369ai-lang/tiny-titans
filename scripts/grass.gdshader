@@ -13,6 +13,7 @@ uniform sampler2D hmap : filter_linear, repeat_disable;
 uniform float h_size = 1000.0;   // the area the height map covers
 uniform float h_segs = 200.0;
 uniform float wind = 0.5;
+uniform float near_fade = 1.0;   // blades this close to the camera shrink away (no giant blades in your face)
 
 varying float tipv;
 
@@ -25,6 +26,8 @@ void vertex() {
 	sc *= 1.0 - smoothstep(0.72, 1.0, gd);
 	float d0 = length(p);
 	sc *= step(d0, bound) * step(inner, d0) * step(lane, abs(p.x));
+	float cd = length(p - CAMERA_POSITION_WORLD.xz);
+	sc *= smoothstep(near_fade * 0.5, near_fade, cd);
 	float a = INSTANCE_CUSTOM.w * 6.2832;
 	float ca = cos(a);
 	float sa = sin(a);
@@ -46,7 +49,7 @@ void vertex() {
 void fragment() {
 	vec3 base = vec3(0.184, 0.29, 0.11);
 	vec3 tip = vec3(0.725, 0.78, 0.416);
-	vec3 c = mix(base, tip, pow(tipv, 0.8)) * COLOR.rgb * 1.4;
+	vec3 c = mix(base, tip, pow(tipv, 0.8)) * COLOR.rgb * 1.15;
 	ALBEDO = c;
 	ROUGHNESS = 1.0;
 }
