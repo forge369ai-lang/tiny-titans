@@ -263,3 +263,18 @@ static func goal_line(g: Array) -> String:
 		"runner": return "Score %d in Endless Runner" % g[1]
 		"wins": return "Win %d battles" % g[1]
 	return ""
+
+# ---------------------------------------------------------------- Open World prey ladder
+# You start with flies; each power orb adds the next, bigger kind. band = size range compared to you.
+const TIERS := [
+	{"key": "fly", "name": "Flies", "band": [0.12, 0.55]},
+	{"key": "hopper", "name": "Grasshoppers", "band": [0.3, 1.05]},
+	{"key": "beetle", "name": "Beetles", "band": [0.45, 1.45]},
+	{"key": "spider", "name": "Spiders and Scorpions", "band": [0.6, 1.9], "species": ["jerry", "snips"]},
+	{"key": "frog", "name": "Frogs", "band": [0.7, 2.2], "species": ["toonFrog", "bunny"]},
+	{"key": "lizard", "name": "Lizards", "band": [0.85, 2.6], "species": ["toonChameleon", "gecko", "spike", "axolotl"]},
+	{"key": "snake", "name": "Snakes", "band": [1.0, 3.0], "species": ["toonCobra", "fox"]},
+	{"key": "giant", "name": "Crocodiles", "band": [1.3, 3.4], "species": ["chomper", "rhino", "goat", "panda", "turtle", "phoenix"]},
+]
+# the level (as shown on screen) where each next power orb appears
+const ORB_LEVELS := [3, 8, 14, 21, 29, 38, 48]

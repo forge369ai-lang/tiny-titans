@@ -29,6 +29,7 @@ func reset() -> void:
 	flash = 0.0
 	action_left = 0.0
 	cur_anim = ""
+	dead = false
 	visible = true
 	if tag == "golden":
 		set_tint(null)

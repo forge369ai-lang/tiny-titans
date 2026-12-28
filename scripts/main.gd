@@ -89,6 +89,13 @@ var lane_btns: Array = []
 var swipe_from := Vector2.ZERO
 var swipe_idx := -1
 var opp: Mob = null
+var tiers_open := 1
+var porb: Node3D = null       # the purple power orb
+var porb_t := 0.0
+var porb_wait := 4.0
+var new_tier := ""
+var new_tier_t := 0.0
+var building := {}            # species being built in the background
 var bat := {}
 var home_arrows: HBoxContainer
 var bag_info: Label
@@ -247,6 +254,7 @@ func _ready() -> void:
 	if "--autotest" in OS.get_cmdline_user_args():
 		_autotest()
 		return
+	Sfx.music("menu" if not pend.has("mode") else ("boss" if W.get("main", false) else "world"))
 	if pend.has("mode") and not "--autotest" in OS.get_cmdline_user_args():
 		start_game(int(pend.get("start_level", 1)))
 	elif not Save.has_starter():
@@ -455,6 +463,16 @@ func start_game(from_level := 1) -> void:
 	lives = 3
 	boss_dead = false
 	_setup_kit()
+	if porb:
+		porb.queue_free()
+		porb = null
+	porb_wait = 4.0
+	tiers_open = 1
+	for L in Data.ORB_LEVELS:
+		if from_level > L:
+			tiers_open += 1
+	for i in tiers_open:
+		_prebuild(Data.TIERS[i])
 	boss_panel.visible = false
 	lvl = from_level - 1
 	psize = LEVELS[lvl] if lvl > 0 else 0.6
@@ -558,6 +576,7 @@ func grow(gain: float) -> void:
 	apply_size()
 	if lvl > before:
 		ring(player.position, Color(1, 0.85, 0.3), psize * 2.5)
+		Sfx.play("levelup", -4.0, 0.0)
 		var fresh := Save.record_stat("world", lvl + 1)
 		if fresh.size() > 0:
 			var names: Array = []
@@ -656,6 +675,7 @@ func _tick_play(dt: float) -> void:
 			on_ground = false
 			jumps += 1
 			player.act("jump")
+			Sfx.play("jump")
 	vel_y -= g * dt
 	player.position.y += vel_y * dt
 	var gy := terrain.height(player.position.x, player.position.z)
@@ -677,6 +697,7 @@ func _tick_play(dt: float) -> void:
 	if want_bite and bite_cd <= 0.0:
 		bite_cd = 0.4
 		player.act("attack")
+		Sfx.play("bite")
 		var reach := s * BODY * 0.6
 		for m in mobs.duplicate():
 			if not m.alive:
@@ -711,6 +732,8 @@ func _tick_play(dt: float) -> void:
 		if boss == null:
 			_swarm_tick(dt)
 	_orbs_tick(dt)
+	if boss == null and not W.get("main", false):
+		_porb_tick(dt)
 	_mobs_tick(dt)
 	if boss:
 		_boss_tick(dt)
@@ -827,20 +850,26 @@ func spawn_mob(kind: String, size: float, pos: Vector3, swarm := false) -> Mob:
 	else:
 		m = Mob.new()
 		add_child(m)
-		m.setup_model("res://assets/bugs/%s.glb" % kind, ["idle", "move", "fly"])
+		if Data.SPECIES.has(kind):
+			m.build(kind, _wild_skin(kind))
+		else:
+			m.setup_model("res://assets/bugs/%s.glb" % kind, ["idle", "move", "fly"])
 	m.reset()
 	m.blob.visible = q_level >= 1
 	m.kind = kind
 	m.swarm = swarm
 	m.fly = kind == "fly"
-	m.set_size(size * BODY)
+	if m.S.size() > 0:
+		m.set_game_size(size)
+	else:
+		m.set_size(size * BODY)
 	m.size = size
 	m.radius = size * BODY * 0.32
 	m.max_hp = 14.0 * pow(size, 1.6) + 6.0
 	if swarm:
 		m.max_hp = dmg_base() / (1.0 + 0.12 * bo.get("power", 0)) * (1.1 + (lvl - 29) * 0.03) * rng.randf_range(0.85, 1.15)
 	m.hp = m.max_hp
-	m.speed = (2.4 if kind == "spider" or kind == "beetle" else 2.6 if m.fly else 1.8) * (0.6 + 0.4 * sqrt(size))
+	m.speed = (2.6 if m.S.size() > 0 else 2.4 if kind == "spider" or kind == "beetle" else 2.6 if m.fly else 1.8) * (0.6 + 0.4 * sqrt(size))
 	if swarm:
 		m.speed = player_speed() * rng.randf_range(0.55, 0.68)
 	m.danger = not swarm and size > psize * 0.95
@@ -851,6 +880,175 @@ func spawn_mob(kind: String, size: float, pos: Vector3, swarm := false) -> Mob:
 		m.play("fly")
 	mobs.append(m)
 	return m
+
+# ---- the prey ladder: power orbs open bigger kinds of prey
+func _pick_tier() -> Dictionary:
+	var open: Array = Data.TIERS.slice(0, tiers_open)
+	if open.size() == 1:
+		return open[0]
+	var w: Array = []
+	var tot := 0.0
+	for i in open.size():
+		var x := 1.2 if i == 0 else (2.2 if open[i].key == new_tier and new_tier_t > 0.0 else 1.0)
+		w.append(x)
+		tot += x
+	var r := rng.randf() * tot
+	for i in open.size():
+		r -= w[i]
+		if r <= 0.0:
+			return open[i]
+	return open[open.size() - 1]
+
+func _spawn_tier(tier: Dictionary, p: Vector3) -> void:
+	var size := clampf(psize * rng.randf_range(tier.band[0], tier.band[1]), 0.12, 95.0)
+	var kind: String = tier.key
+	if tier.has("species"):
+		var ready: Array = tier.species.filter(func(sp): return mob_pool.has(sp) and mob_pool[sp].size() > 0)
+		if tier.key == "spider" and rng.randf() < 0.7:
+			kind = "spider"
+		elif ready.size() > 0:
+			kind = ready[rng.randi() % ready.size()]
+		else:
+			tier = Data.TIERS[rng.randi() % mini(3, tiers_open)]
+			kind = tier.key
+			size = clampf(psize * rng.randf_range(tier.band[0], tier.band[1]), 0.12, 95.0)
+	spawn_mob(kind, size, p)
+
+func _wild_skin(sp: String) -> String:
+	var S: Dictionary = Data.SPECIES[sp]
+	if not S.has("skins"):
+		return ""
+	var ks: Array = S.skins.keys().filter(func(k): return not S.get("alt", {}).has(k))
+	return ks[rng.randi() % ks.size()]
+
+## Build a few of each creature in a tier, one per frame, so collecting an orb doesn't freeze the game.
+func _prebuild(tier: Dictionary) -> void:
+	if not tier.has("species"):
+		return
+	for sp in tier.species:
+		if building.has(sp):
+			continue
+		building[sp] = true
+		for i in 3:
+			await get_tree().process_frame
+			if not is_inside_tree():
+				return
+			var m := Mob.new()
+			add_child(m)
+			m.build(sp, _wild_skin(sp))
+			m.kind = sp
+			m.visible = false
+			m.set_anim(false)
+			if not mob_pool.has(sp):
+				mob_pool[sp] = []
+			mob_pool[sp].append(m)
+
+func _porb_tick(dt: float) -> void:
+	new_tier_t -= dt
+	if porb == null:
+		if tiers_open < Data.TIERS.size() and lvl + 1 >= Data.ORB_LEVELS[tiers_open - 1]:
+			porb_wait -= dt
+			if porb_wait <= 0.0:
+				_make_porb()
+		return
+	porb_t -= dt
+	var k := maxf(1.0, psize * 0.7)
+	porb.get_child(0).position.y = (1.1 + sin(time_played * 2.4) * 0.15)
+	porb.get_child(1).scale = Vector3.ONE * (1.0 + sin(time_played * 4.0) * 0.12)
+	porb.get_child(1).position.y = porb.get_child(0).position.y
+	var d := Vector2(player.position.x - porb.position.x, player.position.z - porb.position.z).length()
+	if d < psize * BODY * 0.3 + 0.9 * k:
+		burst(porb.position + Vector3(0, 1.1 * k, 0), Color(0.85, 0.69, 1.0), 60, k)
+		Sfx.play("orb", 0.0, 0.0)
+		ring(porb.position, Color(0.75, 0.54, 1.0), 5.0 * k)
+		porb.queue_free()
+		porb = null
+		porb_wait = 4.0
+		var tier: Dictionary = Data.TIERS[tiers_open]
+		tiers_open += 1
+		new_tier = tier.key
+		new_tier_t = 40.0
+		_prebuild(tier)
+		player.act("happy")
+		say("New creatures: %s!%s" % [tier.name, " Watch out, some are bigger than you!" if tier.band[1] > 1.3 else ""], 3.4)
+		get_tree().create_timer(1.0).timeout.connect(func():
+			if state == "play":
+				for i in 5:
+					var a := rng.randf() * TAU
+					var dd := rng.randf_range(20.0 + psize * 3.5, 40.0 + psize * 7.0)
+					_spawn_tier(tier, player.position + Vector3(cos(a) * dd, 0, sin(a) * dd)))
+		return
+	if porb_t <= 0.0:
+		burst(porb.position + Vector3(0, 1.1 * k, 0), Color(0.75, 0.54, 1.0), 24, k)
+		_place_porb()
+		say("Too slow! The orb moved somewhere else.", 2.2)
+
+func _make_porb() -> void:
+	porb = Node3D.new()
+	var core := MeshInstance3D.new()
+	var cm := SphereMesh.new()
+	cm.radius = 0.45
+	cm.height = 0.9
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.79, 0.63, 1.0)
+	mat.emission_enabled = true
+	mat.emission = Color(0.6, 0.3, 1.0)
+	mat.emission_energy_multiplier = 1.6
+	cm.material = mat
+	core.mesh = cm
+	porb.add_child(core)
+	var halo := MeshInstance3D.new()
+	var hm := SphereMesh.new()
+	hm.radius = 1.1
+	hm.height = 2.2
+	var ham := StandardMaterial3D.new()
+	ham.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ham.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ham.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	ham.albedo_color = Color(0.69, 0.48, 1.0, 0.18)
+	hm.material = ham
+	halo.mesh = hm
+	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	porb.add_child(halo)
+	var beam := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.3
+	bm.bottom_radius = 0.7
+	bm.height = 60.0
+	bm.cap_top = false
+	bm.cap_bottom = false
+	var bmat := StandardMaterial3D.new()
+	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	bmat.disable_fog = true
+	bmat.albedo_color = Color(0.82, 0.63, 1.0, 0.42)
+	bm.material = bmat
+	beam.mesh = bm
+	beam.position.y = 30.0
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	porb.add_child(beam)
+	add_child(porb)
+	_place_porb()
+	say("A power orb appeared! Follow the purple light and grab it within a minute!", 3.2)
+
+func _place_porb() -> void:
+	var s := psize
+	var at := Vector3.ZERO
+	for k in 30:
+		var a := rng.randf() * TAU
+		var d := rng.randf_range(14.0, 26.0) * maxf(1.0, pow(s, 0.75))
+		at = player.position + Vector3(cos(a) * d, 0, sin(a) * d)
+		if Vector2(at.x, at.z).length() < WORLD_R - 20.0:
+			break
+	var l := Vector2(at.x, at.z).length()
+	if l > WORLD_R - 20.0:
+		at *= (WORLD_R - 20.0) / l
+	at.y = terrain.height(at.x, at.z)
+	porb.position = at
+	porb.scale = Vector3.ONE * maxf(1.0, s * 0.7)
+	porb_t = 60.0
 
 func drop_mob(m: Mob) -> void:
 	mobs.erase(m)
@@ -885,6 +1083,7 @@ func eat(m: Mob) -> void:
 	burst(m.position + Vector3(0, m.size * 0.5, 0), Color(0.72, 0.95, 0.3), 10, m.size)
 	eaten += 1
 	drop_mob(m)
+	Sfx.play("eat", -6.0 if m.swarm else 0.0)
 	if titan():
 		drop_orb(m.position, gain * TITAN_XP)
 	else:
@@ -903,10 +1102,7 @@ func _mobs_tick(dt: float) -> void:
 		var d := rng.randf_range(14.0 + s * 3.5, 34.0 + s * 6.0)
 		var p := player.position + Vector3(cos(a) * d, 0, sin(a) * d)
 		if Vector2(p.x, p.z).length() < WORLD_R - 15.0:
-			var r := rng.randf()
-			var kind := "hopper" if r < 0.4 else "fly" if r < 0.6 else "beetle" if r < 0.85 else "spider"
-			var sz := s * (rng.randf_range(1.0, 1.5) if kind == "spider" and rng.randf() < 0.6 else rng.randf_range(0.2, 0.75))
-			spawn_mob(kind, sz, p)
+			_spawn_tier(_pick_tier(), p)
 	var pr := s * BODY * 0.3
 	for m in mobs.duplicate():
 		if m == boss or not m.alive:
@@ -961,6 +1157,7 @@ func hurt_player(frac: float) -> void:
 	if inv > 0.0 or fx.has("burrow"):
 		return
 	hp -= max_hp * frac * def_mul()
+	Sfx.play("hurt", -3.0)
 	inv = 0.35
 	player.act("hurt")
 
@@ -1115,6 +1312,7 @@ func pick_card(i: int) -> void:
 	if state != "cards" or i >= card_opts.size():
 		return
 	var k: String = card_opts[i][0]
+	Sfx.play("ding", -3.0, 0.0)
 	apply_card(k)
 	render_pw()
 	_show("")
@@ -1316,6 +1514,8 @@ func start_boss() -> void:
 	boss_name_lbl.text = "%s  -  %s" % [W.boss_name.to_upper(), W.boss_title]
 	boss_panel.visible = true
 	say("BOSS: %s!" % W.boss_name.to_upper(), 3.0)
+	Sfx.play("roar", 2.0, 0.0)
+	Sfx.music("boss")
 
 func _clear_boss() -> void:
 	if boss:
@@ -1720,6 +1920,7 @@ func use_skill(i: int) -> void:
 			slam = "pounce"
 			player.act("jump")
 	say("%s!" % S.name, 0.9)
+	Sfx.play("skill")
 
 func _set_ghost(on: bool) -> void:
 	var ms: Array = []
@@ -2003,6 +2204,7 @@ func _chest_tick(dt: float) -> void:
 	if dd < psize * BODY * 0.3 + u * 0.9:
 		Save.add_chest(chest_r)
 		found.append(chest_r)
+		Sfx.play("chest", 0.0, 0.0)
 		ring(chest.position, Data.RARITY[chest_r].color, 3.0 * u)
 		burst(chest.position + Vector3(0, 0.6 * u, 0), Color(1, 0.78, 0.23), 40, u)
 		say("%s chest! Open it in your Bag." % Data.RARITY[chest_r].name, 2.4)
@@ -2375,6 +2577,7 @@ func _hunt_end() -> void:
 	if state != "play":
 		return
 	state = "dead"
+	Sfx.play("win", 0.0, 0.0)
 	lbl_goals.visible = false
 	var sc: int = hunt.score
 	var L: int = hunt.level
@@ -2592,6 +2795,7 @@ func _run_tick(dt: float) -> void:
 				if absf(it.z - P.z) < 0.9 and absf(it.x - P.x) < 0.95 and P.y < 1.6:
 					it.dead = true
 					run.bugs += 5 if it.gold else 1
+					Sfx.play("coin", -8.0)
 					burst(it.node.position, Color(1, 0.78, 0.23) if it.gold else Color(0.72, 0.95, 0.3), 10, 0.5)
 			_:
 				if absf(it.z - P.z) < 0.75 and (it.get("wide", false) or absf(it.x - P.x) < 1.0) and P.y < it.h:
@@ -2627,6 +2831,7 @@ func _run_tick(dt: float) -> void:
 
 func _run_over() -> void:
 	state = "dead"
+	Sfx.play("lose", 0.0, 0.0)
 	for lb in lane_btns:
 		lb.visible = false
 	var sc := _run_score()
@@ -2741,6 +2946,7 @@ func _bat_round_end(won: bool) -> void:
 func _bat_finish() -> void:
 	state = "dead"
 	var won: bool = bat.wins[0] > bat.wins[1]
+	Sfx.play("win" if won else "lose", 0.0, 0.0)
 	var fresh: Array = []
 	var lines: Array = ["%d - %d" % [bat.wins[0], bat.wins[1]], "vs %s" % Data.SPECIES[bat.sp].name]
 	if won:
@@ -3060,6 +3266,7 @@ func _button(t: String, size := 26, col := Color(0.56, 0.88, 0.29)) -> Button:
 	b.add_theme_stylebox_override("pressed", _box(col.darkened(0.15), Color(1, 1, 1, 0.5), 2, 18))
 	b.add_theme_stylebox_override("disabled", _box(col.darkened(0.45), Color(1, 1, 1, 0.15), 2, 18))
 	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(func(): Sfx.play("click", -6.0, 0.0))
 	return b
 
 func _panel(nm: String, w: float, h: float) -> VBoxContainer:
@@ -3389,6 +3596,21 @@ func _build_home() -> void:
 		bs.text = "Hide stats" if show_stats else "Show stats"
 		_save_settings())
 	row.add_child(bs)
+	var arow := HBoxContainer.new()
+	arow.add_theme_constant_override("separation", 10)
+	v.add_child(arow)
+	var bsn := _button("Sound: on" if Sfx.sound_on else "Sound: off", 16, Color(0.75, 0.82, 0.95))
+	bsn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bsn.pressed.connect(func():
+		Sfx.set_sound_on(not Sfx.sound_on)
+		bsn.text = "Sound: on" if Sfx.sound_on else "Sound: off")
+	arow.add_child(bsn)
+	var bmu := _button("Music: on" if Sfx.music_on else "Music: off", 16, Color(0.75, 0.82, 0.95))
+	bmu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bmu.pressed.connect(func():
+		Sfx.set_music_on(not Sfx.music_on)
+		bmu.text = "Music: on" if Sfx.music_on else "Music: off")
+	arow.add_child(bmu)
 	var bt := _button("Test tools: on (everything unlocked, skip levels)" if test_tools else "Test tools: off", 14, Color(0.7, 0.7, 0.7))
 	bt.pressed.connect(func():
 		test_tools = not test_tools
@@ -3902,6 +4124,8 @@ func _end(win: bool) -> void:
 	if state == "win" or state == "dead":
 		return
 	state = "win" if win else "dead"
+	Sfx.music("")
+	Sfx.play("win" if win else "lose", 0.0, 0.0)
 	var mins := "%d:%02d" % [int(time_played) / 60, int(time_played) % 60]
 	var lines: Array = []
 	if win and W.get("main", false):
@@ -4006,6 +4230,7 @@ func _load_settings() -> void:
 
 func _save_settings() -> void:
 	var cf := ConfigFile.new()
+	cf.load("user://settings.cfg")
 	cf.set_value("gfx", "v", 2)
 	cf.set_value("gfx", "mode", quality_mode)
 	cf.set_value("gfx", "level", q_level)
