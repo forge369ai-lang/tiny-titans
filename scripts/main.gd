@@ -122,6 +122,7 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var trophy_sv: SubViewport
 var hp_panel: PanelContainer
 var mode_best := {}
 var sub_box: PanelContainer
@@ -703,6 +704,7 @@ func grow(gain: float) -> void:
 # =====================================================================
 func _process(dt: float) -> void:
 	dt = minf(dt, 0.05)
+	_hall_tick(dt)
 	if grass and player:
 		var gs := psize if state != "menu" else player.footprint() / 1.9
 		var gr := minf(70.0, 15.0 + gs * 3.0)
@@ -903,6 +905,11 @@ func _update_camera(dt: float) -> void:
 		var f := player.footprint()
 		if not dragging:
 			player.rotation.y += dt * 0.35
+		if lab_tab == "collect" and panels.collect.visible:
+			var hy := terrain.height(0, 0)
+			cam.global_position = Vector3(0, hy + 1.9, 5.7)
+			cam.look_at(Vector3(0, hy + 1.35, -0.6), Vector3.UP)
+			return
 		# home: creature sits right of centre, above its name plate (as on the web)
 		var vr := get_viewport().get_visible_rect().size
 		var asp := vr.x / maxf(1.0, vr.y)
@@ -951,7 +958,10 @@ func _update_camera(dt: float) -> void:
 func _keep_out_of_trees(focus: Vector3, target: Vector3) -> Vector3:
 	var t := 1.0
 	var span := target - focus
-	for c in nature.canopies:
+	for ci in nature.canopies.size():
+		var c: Vector4 = nature.canopies[ci]
+		var lo: float = nature.canopy_lo[ci]
+		var trunk: float = nature.canopy_trunk[ci]
 		var dx: float = target.x - c.x
 		var dz: float = target.z - c.y
 		var reach: float = span.length() + c.z
@@ -965,7 +975,11 @@ func _keep_out_of_trees(focus: Vector3, target: Vector3) -> Vector3:
 			var p := focus + span * f
 			var ex: float = p.x - c.x
 			var ez: float = p.z - c.y
-			if ex * ex + ez * ez < c.z * c.z and p.y < c.w:
+			var d2: float = ex * ex + ez * ez
+			# leaves start high up on the giant trees: under them is fine, only the trunk is in the way
+			var in_leaves: bool = d2 < c.z * c.z and p.y < c.w and p.y > lo - 0.6
+			var in_trunk: bool = d2 < trunk * trunk and p.y < c.w
+			if in_leaves or in_trunk:
 				t = maxf(0.25, f - 0.1)
 	return focus + span * t
 
@@ -1659,34 +1673,7 @@ func _powers(dt: float) -> void:
 				add_child(ball)
 				ball.global_position = center
 				shots.append([ball, t, B * (0.8 + 0.12 * pw.venom), 3.0])
-	var keep: Array = []
-	for sh in shots:
-		sh[3] -= dt
-		var t = sh[1]
-		if not is_instance_valid(t) or not t.alive:
-			var nt := _nearest(sh[0].global_position, 10.0 * s, [])
-			if nt:
-				sh[1] = nt
-				t = nt
-			else:
-				sh[3] = 0.0
-		if sh[3] > 0.0:
-			var hy: float = boss_len * 0.3 if t == boss else t.size
-			var to: Vector3 = (t.position + Vector3(0, hy * 0.4, 0)) - sh[0].global_position
-			var step := (14.0 + 6.0 * sqrt(s)) * sqrt(s) * dt * 2.0
-			if to.length() < t.radius + 0.3 * s or to.length() < step:
-				hit_mob(t, sh[2])
-				if sh.size() > 4 and sh[4] == "web" and t != boss and is_instance_valid(t):
-					t.stun = maxf(t.stun, 1.8)
-				burst(sh[0].global_position, Color(0.6, 1, 0.35), 8, s * 0.5)
-				sh[3] = 0.0
-			else:
-				sh[0].global_position += to.normalized() * step
-		if sh[3] <= 0.0:
-			sh[0].queue_free()
-		else:
-			keep.append(sh)
-	shots = keep
+
 
 # =====================================================================
 # Bosses: the same moves as the web game (bite up close, a bark shockwave you jump over,
@@ -2167,7 +2154,40 @@ func _land_slam() -> void:
 			for m in _targets(P, 2.2 * u):
 				hit_mob(m, _skill_dmg(12))
 
+## Venom, web and the Titan venom power: shots home in on their target (all modes, not just Titan Mode).
+func _shots_tick(dt: float) -> void:
+	var s := psize
+	var keep: Array = []
+	for sh in shots:
+		sh[3] -= dt
+		var t = sh[1]
+		if not is_instance_valid(t) or not t.alive:
+			var nt := _nearest(sh[0].global_position, 10.0 * s, [])
+			if nt:
+				sh[1] = nt
+				t = nt
+			else:
+				sh[3] = 0.0
+		if sh[3] > 0.0:
+			var hy: float = boss_len * 0.3 if t == boss else t.size
+			var to: Vector3 = (t.position + Vector3(0, hy * 0.4, 0)) - sh[0].global_position
+			var step := (14.0 + 6.0 * sqrt(s)) * sqrt(s) * dt * 2.0
+			if to.length() < t.radius + 0.3 * s or to.length() < step:
+				hit_mob(t, sh[2])
+				if sh.size() > 4 and sh[4] == "web" and t != boss and is_instance_valid(t):
+					t.stun = maxf(t.stun, 1.8)
+				burst(sh[0].global_position, Color(0.6, 1, 0.35), 8, s * 0.5)
+				sh[3] = 0.0
+			else:
+				sh[0].global_position += to.normalized() * step
+		if sh[3] <= 0.0:
+			sh[0].queue_free()
+		else:
+			keep.append(sh)
+	shots = keep
+
 func _skills_tick(dt: float) -> void:
+	_shots_tick(dt)
 	var u := psize
 	var P := player.position
 	slowmo = maxf(0.0, slowmo - dt)
@@ -2257,7 +2277,10 @@ func _shoot(k: String) -> void:
 	ball.scale = Vector3.ONE * u * 1.4
 	add_child(ball)
 	ball.global_position = player.position + player.facing * psize * BODY * 0.4 + Vector3(0, u * 0.5, 0)
-	var t := _nearest(player.position + player.facing * 6.0 * u, 7.0 * u, [])
+	# aim at the nearest thing in front of you, or anything close if nothing is ahead
+	var t := _nearest(player.position + player.facing * 6.0 * u, 8.0 * u, [])
+	if t == null:
+		t = _nearest(player.position, 5.0 * u, [])
 	if t == null:
 		# nothing ahead: fly straight and fade out
 		var tw := create_tween()
@@ -3553,6 +3576,13 @@ func _panel(nm: String, w: float, h: float) -> VBoxContainer:
 func _show(nm: String) -> void:
 	for k in panels:
 		panels[k].visible = k == nm
+	# the trophy hall replaces your creature while the Collection is open
+	var col := nm == "collect"
+	if hall:
+		hall.visible = col
+	if player and state == "menu":
+		player.visible = not col
+		podium.visible = not col
 	if lab_bar:
 		lab_bar.visible = nm in ["creatures", "bag", "collect", "edit"]
 		if not lab_bar.visible:
@@ -4427,10 +4457,15 @@ func _go(pend: Dictionary) -> void:
 	get_tree().reload_current_scene()
 
 # ---- the Lab: My Creatures, Artifacts, Collection and Edit, with your creature in the middle
+const LAB_ZOOM := 1.3
 const LAB_TABS := [["creatures", "🎒  My Creatures"], ["bag", "🎁  Artifacts"], ["collect", "🏆  Collection"], ["edit", "🎨  Edit"]]
 const SWATCHES := ["3fbf4a", "2e7d3a", "b8f24c", "2a63d6", "3ec6e0", "7a4fd6", "e0403a", "f08a2a", "f5c43a", "d0a26a", "7a4a2a", "3a2f28", "7a7468", "efe0c0", "f6f3ea", "ff7ab8", "18181a", "b07a4a"]
 
 func _build_lab() -> void:
+	var bar_layer := Control.new()
+	bar_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uroot.add_child(bar_layer)
+	_zoom_layer(bar_layer, LAB_ZOOM)
 	lab_bar = UIS.hbox(10)
 	lab_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	lab_bar.offset_left = 16
@@ -4438,7 +4473,7 @@ func _build_lab() -> void:
 	lab_bar.offset_top = 10
 	lab_bar.offset_bottom = 58
 	lab_bar.visible = false
-	uroot.add_child(lab_bar)
+	bar_layer.add_child(lab_bar)
 	var back := UIS.button("←  Back", "dark", 17)
 	back.custom_minimum_size = Vector2(130, 0)
 	back.pressed.connect(func():
@@ -4504,13 +4539,15 @@ func _build_lab() -> void:
 	lab_stats_card.anchor_right = 0.5
 	lab_stats_card.anchor_top = 1.0
 	lab_stats_card.anchor_bottom = 1.0
-	lab_stats_card.offset_left = -300 + 0
-	lab_stats_card.offset_right = 250
+	lab_stats_card.offset_left = -250
+	lab_stats_card.offset_right = 170
 	lab_stats_card.offset_top = -132
 	lab_stats_card.offset_bottom = -14
 	er.add_child(lab_stats_card)
 	lab_stats_box = UIS.vbox(6)
 	lab_stats_card.add_child(lab_stats_box)
+	_zoom_layer(root, LAB_ZOOM)
+	_zoom_layer(er, LAB_ZOOM)
 	# Collection: feathers, the golden egg and stars
 	var cr := Control.new()
 	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -4518,9 +4555,90 @@ func _build_lab() -> void:
 	cr.visible = false
 	uroot.add_child(cr)
 	panels["collect"] = cr
-	var cc := _lab_column(cr, true, 640)
-	lab_collect = UIS.vbox(10)
-	cc.add_child(lab_collect)
+	# the trophy hall: the 3D feathers and golden egg stand in the world; this is the writing around them
+	var K := 1.6
+	var vig := TextureRect.new()
+	var vg := Gradient.new()
+	vg.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+	vg.colors = PackedColorArray([Color(0.1, 0.07, 0.0, 0.0), Color(0.06, 0.05, 0.02, 0.25), Color(0.03, 0.03, 0.02, 0.8)])
+	var vt := GradientTexture2D.new()
+	vt.gradient = vg
+	vt.fill = GradientTexture2D.FILL_RADIAL
+	vt.fill_from = Vector2(0.5, 0.55)
+	vt.fill_to = Vector2(1.05, 0.55)
+	vig.texture = vt
+	vig.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	vig.stretch_mode = TextureRect.STRETCH_SCALE
+	vig.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cr.add_child(vig)
+	cr.get_parent().move_child(cr, 0)
+	var tt := UIS.label("Celestial Feathers", int(26 * K), Color("ffd447"), true)
+	tt.add_theme_color_override("font_shadow_color", Color("6b4300"))
+	tt.add_theme_constant_override("shadow_offset_x", 0)
+	tt.add_theme_constant_override("shadow_offset_y", 5)
+	tt.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	tt.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	tt.offset_top = 70
+	tt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cr.add_child(tt)
+	hall_sub = UIS.label("", int(13 * K), Color.WHITE)
+	hall_sub.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hall_sub.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hall_sub.offset_top = 70 + 26 * K * 1.25
+	hall_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cr.add_child(hall_sub)
+	hall_tags = Control.new()
+	hall_tags.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hall_tags.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cr.add_child(hall_tags)
+	# the egg's own card at the bottom
+	var ec := PanelContainer.new()
+	var esb := UIS.box(Color(20 / 255.0, 16 / 255.0, 4 / 255.0, 0.88), Color(1, 212 / 255.0, 71 / 255.0, 0.6), 2, int(20 * K), int(10 * K))
+	esb.shadow_color = Color(1, 0.8, 0.2, 0.25)
+	esb.shadow_size = 14
+	ec.add_theme_stylebox_override("panel", esb)
+	ec.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	ec.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	ec.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	ec.offset_bottom = -14 * K
+	ec.custom_minimum_size = Vector2(360 * K, 0)
+	cr.add_child(ec)
+	var ev := UIS.vbox(int(3 * K))
+	ec.add_child(ev)
+	hall_egg_title = UIS.label("", int(16 * K), Color("ffd447"), true)
+	hall_egg_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ev.add_child(hall_egg_title)
+	hall_egg_line = UIS.label("", int(12 * K), Color("e8d8b0"))
+	hall_egg_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hall_egg_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ev.add_child(hall_egg_line)
+	hall_egg_bar = UIS.bar(0.0, Color("ffd447"), 10.0 * K)
+	ev.add_child(hall_egg_bar)
+	hall_hatch = UIS.button("🥚  Hatch the Golden Egg!", "gold", int(16 * K))
+	hall_hatch.custom_minimum_size = Vector2(0, 38 * K)
+	hall_hatch.pressed.connect(_hall_hatch)
+	ev.add_child(hall_hatch)
+	# stars, small, bottom left
+	var sc_col := PanelContainer.new()
+	sc_col.add_theme_stylebox_override("panel", UIS.box(Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.8), Color("2b4a36"), 1, int(16 * K), int(9 * K)))
+	sc_col.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	sc_col.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	sc_col.offset_left = 16
+	sc_col.offset_bottom = -14 * K
+	cr.add_child(sc_col)
+	lab_collect = UIS.vbox(4)
+	sc_col.add_child(lab_collect)
+
+## Make a full-screen layer lay itself out smaller and draw K times bigger (bigger text and buttons on phones).
+func _zoom_layer(c: Control, k: float) -> void:
+	c.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	c.position = Vector2.ZERO
+	c.scale = Vector2(k, k)
+	var fit := func():
+		c.size = get_viewport().get_visible_rect().size / k
+	fit.call()
+	get_viewport().size_changed.connect(fit)
 
 ## A scrolling glass column on the left or right side of the Lab.
 func _lab_column(parent: Control, left: bool, w: float) -> VBoxContainer:
@@ -4538,6 +4656,7 @@ func _lab_column(parent: Control, left: bool, w: float) -> VBoxContainer:
 	parent.add_child(pc)
 	var sc := ScrollContainer.new()
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 12
 	pc.add_child(sc)
 	var v := UIS.vbox(8)
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -4575,13 +4694,25 @@ func _save_lab() -> void:
 		Save.set_loadout(player.species, lab_pick, lab_art)
 
 func _fill_list(g: GridContainer) -> void:
+	var sc := g.get_parent().get_parent() as ScrollContainer
+	var keep_y := sc.scroll_vertical if sc else 0
 	for c in g.get_children():
+		g.remove_child(c)
 		c.queue_free()
 	for sp in Data.ORDER:
 		var open := Save.is_unlocked(sp)
 		var b := _crit_tile(sp, open, sp == player.species)
-		b.pressed.connect(_lab_choose.bind(sp))
+		# let a finger drag scroll the list, and only count a tap if the list didn't move
+		b.mouse_filter = Control.MOUSE_FILTER_PASS
+		b.button_down.connect(func(): b.set_meta("y0", sc.scroll_vertical if sc else 0))
+		b.pressed.connect(func():
+			if sc and absi(sc.scroll_vertical - int(b.get_meta("y0", sc.scroll_vertical))) > 8:
+				return
+			_lab_choose(sp))
 		g.add_child(b)
+	if sc:
+		await get_tree().process_frame
+		sc.scroll_vertical = keep_y
 
 ## A creature tile: picture, name, and how to unlock it when it's locked.
 func _crit_tile(sp: String, open: bool, on: bool) -> Button:
@@ -4933,58 +5064,244 @@ func _lab_skill(k: String) -> void:
 	lab_detail.text = "%s %s: %s" % [K.icon, K.name, K.desc]
 
 func _refresh_collect() -> void:
+	_build_hall()
+	var have := Save.feathers()
+	hall_sub.text = "%d of 5 found  ·  collect them all to find the Golden Egg" % have.size() if Save.stat("hatched") == 0 else "All 5 found  ·  the Golden Egg has hatched"
+	var e := Save.egg()
+	var hatched := Save.stat("hatched") > 0
+	if hatched:
+		hall_egg_title.text = "Gryff has hatched!"
+		hall_egg_line.text = "Gryff the Griffin is in My Creatures. Legendary!"
+		hall_egg_bar.value = 100.0
+	elif Save.can_hatch():
+		hall_egg_title.text = "The Golden Egg is ready!"
+		hall_egg_line.text = "Something is moving inside..."
+		hall_egg_bar.value = 100.0
+	elif e.since:
+		hall_egg_title.text = "The Golden Egg"
+		hall_egg_line.text = "Play %d more games to keep it warm and hatch it." % (Data.EGG_GAMES - int(e.games))
+		hall_egg_bar.value = float(e.games) / Data.EGG_GAMES * 100.0
+	else:
+		hall_egg_title.text = "The Golden Egg"
+		hall_egg_line.text = "Find all 5 feathers and the egg will appear."
+		hall_egg_bar.value = have.size() / 5.0 * 100.0
+	hall_hatch.visible = Save.can_hatch()
+	# stars table
 	for c in lab_collect.get_children():
 		c.queue_free()
-	lab_collect.add_child(UIS.label("Celestial Feathers", 22, UIS.GOLD, true))
-	var fr := GridContainer.new()
-	fr.columns = 5
-	fr.add_theme_constant_override("h_separation", 8)
-	var icons := {"forest": "🌍", "wind": "🏃", "hunter": "🐛", "champion": "⚔️", "collector": "🏆"}
-	for k in Data.FEATHERS:
-		var have := Save.feather_have(k)
-		var p := UIS.panel(Color(0.1, 0.18, 0.12, 0.9) if have else Color(0, 0, 0, 0.25), 14, 8)
-		p.custom_minimum_size = Vector2(112, 120)
-		var v := UIS.vbox(2)
-		p.add_child(v)
-		var il := UIS.label(icons[k] if have else "🪶", 30)
-		il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		if not have:
-			il.modulate = Color(1, 1, 1, 0.35)
-		v.add_child(il)
-		var nl := UIS.label(Data.FEATHERS[k].name, 12, UIS.GOLD if have else UIS.TEXT)
-		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		v.add_child(nl)
-		if not have:
-			var gl := UIS.label(Data.FEATHERS[k].goal, 10, UIS.MUTED)
-			gl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			v.add_child(gl)
-		fr.add_child(p)
-	lab_collect.add_child(fr)
-	var e := Save.egg()
-	var eg := "🥚  Gryff has hatched!" if Save.stat("hatched") > 0 else ("🥚  The Golden Egg is ready to hatch! Open Artifacts." if Save.can_hatch() else ("🥚  The Golden Egg: play %d more games to hatch it." % (Data.EGG_GAMES - int(e.games)) if e.since else "🥚  Collect all 5 feathers to find the Golden Egg."))
-	lab_collect.add_child(UIS.label(eg, 16))
-	lab_collect.add_child(UIS.label("Stars", 22, UIS.GOLD, true))
-	lab_collect.add_child(UIS.label("⭐ beat the boss   ⭐ never lose a life   ⭐ under 20 minutes   (total %d)" % Save.total_stars(), 13, UIS.MUTED))
+	var st_t := UIS.label("⭐ Stars  %d" % Save.total_stars(), 20, Color("ffd447"), true)
+	lab_collect.add_child(st_t)
 	var g := GridContainer.new()
 	g.columns = 6
 	g.add_theme_constant_override("h_separation", 10)
-	g.add_theme_constant_override("v_separation", 4)
+	g.add_theme_constant_override("v_separation", 2)
 	g.add_child(UIS.label("", 13))
 	for w in Data.WORLDS:
-		g.add_child(UIS.heading(w.name, UIS.MUTED, 12))
+		g.add_child(UIS.label(WORLD_LOOK.get(w.key, WORLD_LOOK.forest)[0], 16))
+	var rows := 0
 	for sp in Data.ORDER:
-		if not Save.is_unlocked(sp):
+		if not Save.is_unlocked(sp) or rows >= 5:
 			continue
-		g.add_child(UIS.label(Data.SPECIES[sp].name.split(" the ")[0], 13))
+		rows += 1
+		g.add_child(UIS.label(Data.SPECIES[sp].name.split(" the ")[0], 14))
 		for w in Data.WORLDS:
-			var st := Save.world_stars(sp, w.key)
 			var line := ""
-			for b2 in st:
-				line += "⭐" if b2 else "☆"
-			g.add_child(UIS.label(line, 13))
+			for b2 in Save.world_stars(sp, w.key):
+				line += "★" if b2 else "☆"
+			g.add_child(UIS.label(line, 14, Color("ffd447")))
 	lab_collect.add_child(g)
+
+# ---- the trophy hall: golden egg on the podium, five feathers on stones around it
+var hall: Node3D = null
+var hall_egg: Node3D = null
+var hall_items: Array = []     # [key, node, label]
+var hall_sub: Label
+var hall_tags: Control
+var hall_egg_title: Label
+var hall_egg_line: Label
+var hall_egg_bar: ProgressBar
+var hall_hatch: Button
+
+func _build_hall() -> void:
+	if hall:
+		hall.queue_free()
+	for c in hall_tags.get_children():
+		c.queue_free()
+	hall_items.clear()
+	hall = Node3D.new()
+	add_child(hall)
+	var gy := terrain.height(0, 0)
+	hall.position = Vector3(0, gy, 0)
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color(0.55, 0.62, 0.75, 0.28)
+	dark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.46, 0.48, 0.52)
+	stone.roughness = 0.85
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color("ffcf3f")
+	gold.metallic = 0.7
+	gold.roughness = 0.3
+	var have := Save.feathers()
+	var keys := Data.FEATHERS.keys()
+	var icons := {"forest": "🌲", "wind": "🌬️", "hunter": "🐛", "champion": "⚔️", "collector": "🏆"}
+	for i in keys.size():
+		var k: String = keys[i]
+		# a row of five stone columns behind the egg; the middle one is tallest so it rises above the egg
+		var xo := (i - 2) * 1.95
+		var colh: float = [0.5, 0.85, 1.75, 0.85, 0.5][i]
+		var pos := Vector3(xo, colh - 0.36, -1.3 + absf(xo) * 0.12)
+		var ped := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.28
+		cm.bottom_radius = 0.34
+		cm.height = colh
+		cm.radial_segments = 16
+		cm.material = stone
+		ped.mesh = cm
+		ped.position = Vector3(pos.x, colh * 0.5, pos.z)
+		hall.add_child(ped)
+		var rim := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.26
+		tm.outer_radius = 0.3
+		tm.material = gold
+		rim.mesh = tm
+		rim.position = pos + Vector3(0, 0.37, 0)
+		hall.add_child(rim)
+		var f := ModelUtil.instance("res://assets/trophies/%s.glb" % k)
+		var bb := ModelUtil.aabb_of(f)
+		var sc := 1.45 / maxf(0.01, bb.size.y)
+		var holder := Node3D.new()
+		holder.position = pos + Vector3(0, 0.42 - bb.position.y * sc, 0)
+		holder.scale = Vector3.ONE * sc
+		holder.add_child(f)
+		hall.add_child(holder)
+		var got: bool = k in have
+		var ap := ModelUtil.find_anim(f)
+		if ap and ap.has_animation("idle"):
+			ModelUtil.loop_anims(ap, ["idle"])
+			ap.play("idle")
+		if got:
+			var ol := OmniLight3D.new()
+			ol.light_color = Color("ffd447")
+			ol.light_energy = 1.4
+			ol.omni_range = 1.4
+			ol.position = pos + Vector3(0, 0.9, 0.3)
+			hall.add_child(ol)
+		else:
+			for mi in f.find_children("*", "MeshInstance3D", true, false):
+				(mi as MeshInstance3D).material_override = dark
+		# a name tag that follows the feather on screen
+		var tag := PanelContainer.new()
+		tag.add_theme_stylebox_override("panel", UIS.box(Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.82), Color("ffd447") if got else Color(1, 1, 1, 0.12), 2 if got else 1, 16, 7))
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var tv := UIS.vbox(0)
+		tag.add_child(tv)
+		var tn := UIS.label("%s %s" % [icons[k], Data.FEATHERS[k].name.replace(" Feather", "")], 17, Color("ffd447") if got else UIS.TEXT)
+		tn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		tv.add_child(tn)
+		var tg := UIS.label("✓ Found" if got else Data.FEATHERS[k].goal, 13, Color("8fe04a") if got else Color("9db7a2"))
+		tg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		tg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		tg.custom_minimum_size = Vector2(150, 0)
+		tv.add_child(tg)
+		hall_tags.add_child(tag)
+		hall_items.append([k, holder, tag, got])
+	# the golden egg in the middle
+	var ped2 := MeshInstance3D.new()
+	var c2 := CylinderMesh.new()
+	c2.top_radius = 0.62
+	c2.bottom_radius = 0.72
+	c2.height = 0.42
+	c2.radial_segments = 24
+	c2.material = stone
+	ped2.mesh = c2
+	ped2.position = Vector3(0, 0.21, 0)
+	hall.add_child(ped2)
+	var r2 := MeshInstance3D.new()
+	var t2 := TorusMesh.new()
+	t2.inner_radius = 0.6
+	t2.outer_radius = 0.66
+	t2.material = gold
+	r2.mesh = t2
+	r2.position = Vector3(0, 0.43, 0)
+	hall.add_child(r2)
+	hall_egg = ModelUtil.instance("res://assets/trophies/egg.glb")
+	var eb := ModelUtil.aabb_of(hall_egg)
+	var es := 1.35 / maxf(0.01, eb.size.y)
+	var eh := Node3D.new()
+	eh.position = Vector3(0, 0.45 - eb.position.y * es, 0)
+	eh.scale = Vector3.ONE * es
+	eh.add_child(hall_egg)
+	hall.add_child(eh)
+	var egg_on: bool = Save.egg().since or Save.stat("hatched") > 0
+	var eap := ModelUtil.find_anim(hall_egg)
+	if eap and eap.has_animation("idle"):
+		ModelUtil.loop_anims(eap, ["idle"])
+		eap.play("idle")
+	if not egg_on:
+		for mi in hall_egg.find_children("*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).material_override = dark
+	else:
+		var el := OmniLight3D.new()
+		el.light_color = Color("ffd447")
+		el.light_energy = 2.2 if Save.can_hatch() else 1.4
+		el.omni_range = 2.6
+		el.position = Vector3(0, 1.3, 0.8)
+		hall.add_child(el)
+		var sp := CPUParticles3D.new()
+		sp.amount = 26
+		sp.lifetime = 2.2
+		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		sp.emission_sphere_radius = 0.7
+		sp.gravity = Vector3(0, 0.25, 0)
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.06, 0.06)
+		var pm := StandardMaterial3D.new()
+		pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		pm.albedo_color = Color(1, 0.86, 0.35)
+		pm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		qm.material = pm
+		sp.mesh = qm
+		sp.position = Vector3(0, 1.0, 0)
+		hall.add_child(sp)
+
+func _hall_tick(dt: float) -> void:
+	if hall == null or not panels.collect.visible:
+		return
+	for it in hall_items:
+		var h: Node3D = it[1]
+		if it[3]:
+			h.rotation.y += dt * 0.8
+		var tag: Control = it[2]
+		var sp := cam.unproject_position(h.global_position + Vector3(0, 0.9, 0))
+		tag.position = sp - Vector2(tag.size.x * 0.5, tag.size.y + 6)
+	if hall_egg and Save.can_hatch():
+		hall_egg.rotation.z = sin(Time.get_ticks_msec() * 0.012) * 0.06
+
+func _hall_hatch() -> void:
+	if not Save.hatch():
+		return
+	hall_hatch.visible = false
+	Sfx.play("levelup", 0.0, 0.0)
+	var eap := ModelUtil.find_anim(hall_egg)
+	var t := 1.8
+	if eap and eap.has_animation("hatch"):
+		eap.play("hatch")
+		t = eap.get_animation("hatch").length
+	await get_tree().create_timer(t * 0.8).timeout
+	burst(hall.position + Vector3(0, 1.0, 0), Color(1, 0.84, 0.3), 60, 1.2)
+	Sfx.play("win", 0.0, 0.0)
+	await get_tree().create_timer(0.6).timeout
+	Save.set_active("gryff", "")
+	_make_player()
+	lab_tab = ""
+	_open_lab_tab("creatures")
+	say("Gryff the Griffin hatched! Legendary!", 3.0)
+
 
 func _art_button(k: String, on: bool) -> Button:
 	var A: Dictionary = Data.ARTIFACTS[k]
@@ -5185,17 +5502,151 @@ func _build_end() -> void:
 	row.add_child(home)
 
 ## Feathers and the golden egg: shown at the end of every game.
+## Full-screen trophy moment, like the web's feather pop: golden glow, the 3D feather drifting down.
+func _trophy_pops(list: Array) -> void:
+	await get_tree().create_timer(0.6).timeout
+	for it in list:
+		await _trophy_pop(it[0], it[1], it[2])
+
+func _trophy_pop(k: String, title: String, sub: String) -> void:
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	uroot.add_child(root)
+	var bg := TextureRect.new()
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.6])
+	g.colors = PackedColorArray([Color(1, 0.83, 0.28, 0.4), Color(0.02, 0.05, 0.04, 0.88)])
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.42)
+	gt.fill_to = Vector2(1.0, 0.42)
+	bg.texture = gt
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bg)
+	# a little 3D stage of its own for the trophy
+	var svc := SubViewportContainer.new()
+	svc.stretch = true
+	svc.set_anchors_preset(Control.PRESET_CENTER)
+	svc.offset_left = -180
+	svc.offset_right = 180
+	svc.offset_top = -330
+	svc.offset_bottom = 110
+	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(svc)
+	var sv := SubViewport.new()
+	sv.transparent_bg = true
+	sv.own_world_3d = true
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	svc.add_child(sv)
+	trophy_sv = sv
+	var w := Node3D.new()
+	sv.add_child(w)
+	var c3 := Camera3D.new()
+	c3.fov = 30
+	c3.position = Vector3(0, 0.1, 6.0)
+	w.add_child(c3)
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-35, 30, 0)
+	key.light_energy = 1.6
+	w.add_child(key)
+	var rim := DirectionalLight3D.new()
+	rim.rotation_degrees = Vector3(-10, 200, 0)
+	rim.light_color = Color("ffe08a")
+	rim.light_energy = 1.2
+	w.add_child(rim)
+	var env3 := WorldEnvironment.new()
+	var e3 := Environment.new()
+	e3.background_mode = Environment.BG_CLEAR_COLOR
+	e3.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e3.ambient_light_color = Color(1, 0.95, 0.85)
+	e3.ambient_light_energy = 0.8
+	env3.environment = e3
+	w.add_child(env3)
+	var m := ModelUtil.instance("res://assets/trophies/%s.glb" % k)
+	var bb := ModelUtil.aabb_of(m)
+	var holder := Node3D.new()
+	var sc := 2.6 / maxf(0.01, bb.size.y)
+	holder.scale = Vector3.ONE * sc
+	m.position = -bb.get_center()
+	holder.add_child(m)
+	w.add_child(holder)
+	var ap := ModelUtil.find_anim(m)
+	if ap:
+		if ap.has_animation("idle"):
+			ModelUtil.loop_anims(ap, ["idle"])
+		if ap.has_animation("idle"):
+			ap.play("idle")
+	# words underneath
+	var tl := UIS.label(title, 56, Color("ffd447"), true)
+	tl.add_theme_color_override("font_shadow_color", Color("6b4300"))
+	tl.add_theme_constant_override("shadow_offset_x", 0)
+	tl.add_theme_constant_override("shadow_offset_y", 5)
+	tl.set_anchors_preset(Control.PRESET_CENTER)
+	tl.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	tl.offset_top = 118
+	tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(tl)
+	var sl := UIS.label(sub, 26)
+	sl.set_anchors_preset(Control.PRESET_CENTER)
+	sl.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	sl.offset_top = 190
+	sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(sl)
+	var hint := UIS.label("Tap to carry on", 18, Color(1, 1, 1, 0.6))
+	hint.set_anchors_preset(Control.PRESET_CENTER)
+	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hint.offset_top = 236
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	root.add_child(hint)
+	Sfx.play("levelup", 0.0, 0.0)
+	# drift down and settle, then sway
+	holder.position = Vector3(0, 3.5, 0)
+	holder.rotation = Vector3(0, 0, -0.7)
+	root.modulate = Color(1, 1, 1, 0)
+	var tw := create_tween()
+	tw.tween_property(root, "modulate", Color.WHITE, 0.35)
+	tw.parallel().tween_property(holder, "position", Vector3.ZERO, 1.6).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(holder, "rotation", Vector3.ZERO, 1.6).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	var done := [false]
+	var t0 := Time.get_ticks_msec()
+	root.gui_input.connect(func(ev):
+		if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed and Time.get_ticks_msec() - t0 > 900:
+			done[0] = true)
+	var life := 0.0
+	while not done[0] and life < 6.0 and is_instance_valid(root):
+		await get_tree().process_frame
+		life += get_process_delta_time()
+		if life > 1.6:
+			holder.rotation.y += get_process_delta_time() * 0.9
+	var tw2 := create_tween()
+	tw2.tween_property(root, "modulate", Color(1, 1, 1, 0), 0.35)
+	await tw2.finished
+	root.queue_free()
+
 func _egg_lines() -> Array:
 	var a := Save.after_game()
 	var out: Array = []
 	for k in a.fresh:
 		out.append("Celestial Feather: %s! (%d of 5)" % [Data.FEATHERS[k].name, a.count])
+	# the big moment: each new feather (or the egg) floats down in front of you
+	var pops: Array = []
+	for k in a.fresh:
+		pops.append([k, "%s!" % Data.FEATHERS[k].name, "%d of 5 Celestial Feathers" % a.count])
+	if a.egg_new:
+		pops.append(["egg", "The Golden Egg!", "Something legendary is inside. Play 3 more games."])
+	if not pops.is_empty():
+		_trophy_pops(pops)
 	if a.egg_new:
 		out.append("The Golden Egg appeared! Something legendary is inside... play 3 more games.")
 	elif a.cracked and not a.ready:
 		out.append("The Golden Egg cracked a little (%d of %d games)." % [Save.egg().games, Data.EGG_GAMES])
 	if a.ready:
-		out.append("The Golden Egg is ready to hatch! Open your Bag.")
+		out.append("The Golden Egg is ready to hatch! Open Collection in the Lab.")
 	return out
 
 func _end(win: bool) -> void:
@@ -5329,7 +5780,14 @@ func _input(e: InputEvent) -> void:
 		# home and Lab: drag the creature to spin it, tap it to say hi
 		if (e is InputEventScreenTouch or (e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT)):
 			var vw0 := get_viewport().get_visible_rect().size
-			var over: bool = e.position.x > vw0.x * 0.42 and e.position.x < vw0.x * 0.9 and e.position.y > 80 and e.position.y < vw0.y * 0.62 and (panels.home.visible or panels.edit.visible or panels.creatures.visible)
+			# only the open space around the creature spins it, never the lists or panels beside it
+			var px: float = e.position.x / vw0.x
+			var py: float = e.position.y / vw0.y
+			var over := false
+			if panels.home.visible:
+				over = px > 0.52 and px < 0.9 and py > 0.12 and py < 0.56
+			elif panels.edit.visible or panels.creatures.visible:
+				over = e.position.x > 350 * LAB_ZOOM and e.position.x < vw0.x - 420 * LAB_ZOOM and py > 0.12 and py < 0.75
 			if e.pressed and over:
 				dragging = true
 				drag_moved = 0.0
@@ -5526,6 +5984,21 @@ func _autotest() -> void:
 		_open_lab_tab("edit")
 		await get_tree().create_timer(0.8).timeout
 		await shot.call("extras_" + spx)
+	_open_lab_tab("collect")
+	await get_tree().create_timer(0.8).timeout
+	await shot.call("collect0")
+	Save.p.stats.boss = 1
+	Save.p.stats.hunt = 500
+	Save.egg().since = true
+	Save.egg().games = 3
+	_open_lab_tab("collect")
+	await get_tree().create_timer(0.8).timeout
+	await shot.call("collect1")
+	_trophy_pop("hunter", "Hunter Feather!", "4 of 5 Celestial Feathers")
+	await get_tree().create_timer(2.0).timeout
+	await shot.call("featherpop")
+
+	await get_tree().create_timer(5.0).timeout
 	for spx in [sp0, "fox", "gecko"]:
 		Save.set_look(spx, "addons", [])
 		Save.set_look(spx, "pattern", "none")

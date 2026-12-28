@@ -7,6 +7,42 @@ extends Node3D
 
 var obstacles: Array = []   # Vector3(x, z, radius)
 var canopies: Array = []     # Vector4(x, z, half width, top height): the camera keeps out of these
+var canopy_lo: Array = []    # for each canopy: how high its leaves (or cap) start; the camera may pass underneath
+var canopy_trunk: Array = [] # for each canopy: trunk radius the camera must still avoid
+static var _leaf_lo := {}
+
+## How far up a model its outer parts (leaves, mushroom caps) begin, as a share of its height.
+static func leaf_start(mesh: Mesh) -> float:
+	if _leaf_lo.has(mesh):
+		return _leaf_lo[mesh]
+	var bb := mesh.get_aabb()
+	var c := bb.get_center()
+	var R := maxf(bb.size.x, bb.size.z) * 0.5
+	var lo := bb.end.y
+	for si in mesh.get_surface_count():
+		var vs: PackedVector3Array = mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+		var step := maxi(1, vs.size() / 4000)
+		for i in range(0, vs.size(), step):
+			var v := vs[i]
+			if Vector2(v.x - c.x, v.z - c.z).length() > R * 0.45:
+				lo = minf(lo, v.y)
+	var f := clampf((lo - bb.position.y) / maxf(0.001, bb.size.y), 0.0, 1.0)
+	_leaf_lo[mesh] = f
+	return f
+
+func _canopy(x: float, z: float, mesh: Mesh, xf: Transform3D, gy: float) -> void:
+	var bb := mesh.get_aabb()
+	var sx := xf.basis.get_scale()
+	var h := bb.size.y * sx.y
+	var base := gy + (bb.position.y) * sx.y
+	canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * sx.x * 0.5, base + h))
+	var f := leaf_start(mesh)
+	canopy_lo.append(base + h * f if f > 0.25 else -1.0e9)
+	canopy_trunk.append(maxf(bb.size.x, bb.size.z) * sx.x * 0.09)
+
+# trees in the middle of the world are giants: tall trunks you can walk (and the camera can fly) under
+const GIANT := 2.0
+const GIANT_Y := 1.3
 var _groups: Array = []      # [MultiMeshInstance3D, base visibility distance]
 var vis_mul := 1.0
 
@@ -50,7 +86,7 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 		for ri in RINGS.size():
 			var ring: Array = RINGS[ri]
 			var k: float = TREE_K[ri] if d[4] and d[5] and d[2] >= 7.0 else ring[2]
-			var n := int(round(d[1] * ring[3] * density))
+			var n := int(round(d[1] * ring[3] * density * (0.6 if d[4] and d[5] and d[2] >= 7.0 and ri < 2 else 1.0)))
 			var buckets := {}
 			var tries := 0
 			var placed := 0
@@ -68,16 +104,20 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 				if d[4] and r < 14.0:
 					continue
 				var s: float = rng.randf_range(d[2], d[3]) * k / ref
-				var t := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, terrain.height(x, z) - 0.05 * s * bb.size.y, z))
+				var tree: bool = d[4] and d[5] and d[2] >= 7.0
+				var sv := Vector3.ONE * s
+				if tree and ri < 2:
+					sv = Vector3(s * GIANT, s * GIANT * GIANT_Y, s * GIANT)
+				var t := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(sv), Vector3(x, terrain.height(x, z) - 0.05 * sv.y * bb.size.y, z))
 				var key := Vector2i(floori(x / 60.0), floori(z / 60.0)) if ri == 0 and d[6] > 0.0 and d[6] <= 70.0 else Vector2i.ZERO
 				if not buckets.has(key):
 					buckets[key] = []
 				buckets[key].append(t)
 				placed += 1
-				if s * bb.size.y > 2.0:
-					canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * s * 0.5, t.origin.y + bb.size.y * s))
+				if t.basis.get_scale().y * bb.size.y > 2.0:
+					_canopy(x, z, I.parts[0][0], t, terrain.height(x, z))
 				if d[4]:
-					var w := maxf(bb.size.x, bb.size.z) * s
+					var w := maxf(bb.size.x, bb.size.z) * sv.x
 					obstacles.append(Vector3(x, z, w * (0.16 if d[5] and d[0] != "pointy_rock" else 0.42)))
 			var vis: float = d[6] * k
 			var shadow: bool = d[3] * k > 1.5
@@ -99,7 +139,7 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 		var s: float = rng.randf_range(e[1], e[2]) / ref
 		var gy := terrain.height(x, z)
 		edge_x.append([e[0], Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, gy - 0.05 * s * bb.size.y, z))])
-		canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * s * 0.5, gy + bb.size.y * s))
+		_canopy(x, z, I.parts[0][0], edge_x[edge_x.size() - 1][1], gy)
 	var by_name := {}
 	for it in edge_x:
 		if not by_name.has(it[0]):
@@ -163,7 +203,7 @@ func scatter_near(terrain: Terrain, rng: RandomNumberGenerator, dir: String, key
 			obstacles.append(Vector3(p.x, p.y, block))
 			near_obs.append(Vector3(p.x, p.y, block))
 		if cam and sc * bb.size.y > 2.0:
-			canopies.append(Vector4(p.x, p.y, maxf(bb.size.x, bb.size.z) * sc * 0.5, gy + bb.size.y * sc))
+			_canopy(p.x, p.y, info[nm].parts[0][0], t, gy)
 	var pick := func(arr: Array) -> String:
 		return arr[rng.randi() % arr.size()]
 	# rocks
@@ -289,7 +329,7 @@ func scatter_arena(terrain: Terrain, rng: RandomNumberGenerator, R: float, dir :
 		if blocks > 0.0:
 			obstacles.append(Vector3(x, z, blocks))
 		if cam and s * bb.size.y > 2.0:
-			canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * s * 0.5, gy + bb.size.y * s))
+			_canopy(x, z, info[nm].parts[0][0], t, gy)
 	var free := func(r: float) -> Vector2:
 		for k in 50:
 			var a := rng.randf() * TAU
