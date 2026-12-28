@@ -6,6 +6,8 @@ const PATH := "user://progress.json"
 var p := {}
 # what to do when the game scene (re)loads: {"mode": "world", "world": "forest", "stage": 0, "start_level": 1}
 var pending := {}
+# Test tools: treat everything as unlocked (not saved)
+var test_all := false
 
 func _ready() -> void:
 	load_now()
@@ -35,6 +37,10 @@ func _defaults() -> void:
 		p.active = {"species": "", "skin": ""}
 	if not p.has("art"):
 		p.art = {"own": {}, "dust": 0, "chests": []}
+	if not p.has("loadout"):
+		p.loadout = {}
+	if not p.has("best"):
+		p.best = {}
 
 func save() -> void:
 	var f := FileAccess.open(PATH, FileAccess.WRITE)
@@ -60,6 +66,8 @@ func stat(k: String) -> int:
 	return int(p.stats.get(k, 0))
 
 func is_unlocked(sp: String) -> bool:
+	if test_all:
+		return true
 	if sp == p.starter:
 		return true
 	for w in Data.WORLDS:
@@ -71,6 +79,8 @@ func is_unlocked(sp: String) -> bool:
 	return stat(g[0]) >= int(g[1])
 
 func skin_unlocked(sk: String) -> bool:
+	if test_all:
+		return true
 	if not Data.SKIN_GOALS.has(sk):
 		return true
 	var g: Array = Data.SKIN_GOALS[sk]
@@ -171,3 +181,168 @@ func mantis_stage() -> int:
 func record_mantis(stage: int) -> void:
 	p.stats.mantisStage = maxi(stat("mantisStage"), stage)
 	save()
+
+# ---------------------------------------------------------------- skills and artifact for each creature (set in the Lab)
+func skill_unlocked(k: String) -> bool:
+	if test_all:
+		return true
+	if not Data.SKILL_GOALS.has(k):
+		return true
+	var g: Array = Data.SKILL_GOALS[k]
+	return stat(g[0]) >= int(g[1])
+
+func loadout(sp: String) -> Dictionary:
+	var L: Dictionary = p.loadout.get(sp, {})
+	var sk: Array = []
+	for k in L.get("skills", Data.START_SKILLS):
+		if Data.SKILLS.has(k) and skill_unlocked(k) and not k in sk:
+			sk.append(k)
+	var art: String = L.get("artifact", "")
+	if art != "" and not owns(art):
+		art = ""
+	return {"skills": sk.slice(0, 3), "artifact": art}
+
+func set_loadout(sp: String, skills: Array, art: String) -> void:
+	p.loadout[sp] = {"skills": skills.slice(0, 3), "artifact": art}
+	save()
+
+# ---------------------------------------------------------------- artifacts, chests and dust
+func owns(k: String) -> bool:
+	return int(p.art.own.get(k, 0)) > 0
+
+func dust() -> int:
+	return int(p.art.dust)
+
+func chests() -> Array:
+	return p.art.chests
+
+func art_max(k: String) -> int:
+	if k == "mantis_crown":
+		return 3
+	return 1 if Data.ARTIFACTS[k].rarity == "mythic" else 5
+
+func art_level(k: String) -> int:
+	var n := int(p.art.own.get(k, 0))
+	if n <= 0:
+		return 0
+	if k == "mantis_crown":
+		return clampi(mantis_stage(), 1, 3)
+	var lv := 0
+	for i in Data.ART_LEVELS.size():
+		if n >= Data.ART_LEVELS[i]:
+			lv = i + 1
+	return mini(lv, art_max(k))
+
+## Copies towards the next level: [have, need] or [] when maxed.
+func art_next(k: String) -> Array:
+	var lv := art_level(k)
+	if k == "mantis_crown" or lv <= 0 or lv >= art_max(k):
+		return []
+	var n := int(p.art.own.get(k, 0))
+	return [n - Data.ART_LEVELS[lv - 1], Data.ART_LEVELS[lv] - Data.ART_LEVELS[lv - 1]]
+
+func copy_cost(k: String) -> int:
+	return roundi(Data.RARITY[Data.ARTIFACTS[k].rarity].cost * 0.5)
+
+func _add_copy(k: String) -> Dictionary:
+	var before := art_level(k)
+	if before >= art_max(k):
+		var d: int = Data.RARITY[Data.ARTIFACTS[k].rarity].dust
+		p.art.dust = dust() + d
+		return {"dust": d, "level": before, "up": false}
+	p.art.own[k] = int(p.art.own.get(k, 0)) + 1
+	var after := art_level(k)
+	return {"dust": 0, "level": after, "up": after > before}
+
+func buy_copy(k: String) -> Dictionary:
+	if k == "mantis_crown" or not owns(k) or art_level(k) >= art_max(k) or dust() < copy_cost(k):
+		return {}
+	p.art.dust = dust() - copy_cost(k)
+	var r := _add_copy(k)
+	save()
+	return r
+
+func buy_artifact(k: String) -> bool:
+	var A: Dictionary = Data.ARTIFACTS[k]
+	if A.has("goal") or owns(k) or dust() < Data.RARITY[A.rarity].cost:
+		return false
+	p.art.dust = dust() - Data.RARITY[A.rarity].cost
+	p.art.own[k] = 1
+	save()
+	return true
+
+## Beating a boss again gives another copy of its artifact.
+func boss_copy(k: String) -> Dictionary:
+	if not owns(k):
+		return {}
+	var r := _add_copy(k)
+	save()
+	return r
+
+func add_chest(rarity: String) -> void:
+	p.art.chests.append(rarity)
+	if p.art.chests.size() > 30:
+		p.art.chests.pop_front()
+	save()
+
+func open_chest(i: int) -> Dictionary:
+	if i < 0 or i >= p.art.chests.size():
+		return {}
+	var chest: String = p.art.chests[i]
+	p.art.chests.remove_at(i)
+	var tbl: Array = Data.DROPS[chest]
+	var tot := 0.0
+	for e in tbl:
+		tot += e[1]
+	var r := randf() * tot
+	var rar: String = tbl[0][0]
+	for e in tbl:
+		r -= e[1]
+		if r <= 0.0:
+			rar = e[0]
+			break
+	var list: Array = []
+	for k in Data.ARTIFACTS:
+		if Data.ARTIFACTS[k].rarity == rar and not Data.ARTIFACTS[k].has("goal"):
+			list.append(k)
+	var fresh := list.filter(func(k): return not owns(k))
+	var pool := fresh if fresh.size() > 0 and randf() < 0.7 else list
+	var key: String = pool[randi() % pool.size()]
+	var dup := owns(key)
+	var res := {"dust": 0, "level": 1, "up": false}
+	if dup:
+		res = _add_copy(key)
+	else:
+		p.art.own[key] = 1
+	save()
+	return {"chest": chest, "key": key, "dup": dup, "dust": res.dust, "level": res.level, "up": res.up}
+
+## Artifacts earned by goals (beating bosses, battles). Returns the new ones.
+func check_art_goals() -> Array:
+	var fresh: Array = []
+	for k in Data.ARTIFACTS:
+		var A: Dictionary = Data.ARTIFACTS[k]
+		if not A.has("goal") or owns(k):
+			continue
+		var g: Array = A.goal
+		var ok := false
+		if String(g[0]).begins_with("world:"):
+			ok = world_beaten(String(g[0]).substr(6))
+		else:
+			ok = stat(g[0]) >= int(g[1])
+		if ok:
+			p.art.own[k] = 1
+			fresh.append(k)
+	if fresh.size() > 0:
+		save()
+	return fresh
+
+func best(k: String) -> int:
+	return int(p.best.get(k, 0))
+
+func set_best(k: String, v: int) -> bool:
+	if v > best(k):
+		p.best[k] = v
+		save()
+		return true
+	return false

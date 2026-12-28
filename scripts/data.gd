@@ -169,3 +169,97 @@ const EDGES := {
 	"desert": [["sandstone_spire", 60.0, 120.0, true], ["sandstone_stack", 45.0, 90.0, true], ["saguaro", 35.0, 60.0, true], ["desert_boulders", 20.0, 40.0, false]],
 	"ice": [["snowy_pine", 60.0, 110.0, true], ["frozen_tree", 50.0, 90.0, true], ["snow_boulder", 20.0, 40.0, false], ["glowing_ice_crystal", 40.0, 80.0, true]],
 }
+
+# ---------------------------------------------------------------- skills (3 per creature, picked in the Lab)
+# cd: seconds to recharge. dur: how long it lasts. short: label on the skill button.
+const SKILLS := {
+	"superjump": {"name": "Super Jump", "short": "LEAP", "cd": 4.0, "desc": "Leap over anything and land with a thump"},
+	"tongue": {"name": "Sticky Tongue", "short": "TONGUE", "cd": 5.0, "desc": "Grab bugs and food from far away"},
+	"camo": {"name": "Camouflage", "short": "HIDE", "cd": 10.0, "dur": 4.0, "desc": "Turn invisible for a moment"},
+	"venom": {"name": "Venom Spit", "short": "SPIT", "cd": 2.5, "desc": "Shoot venom at enemies"},
+	"tailwhip": {"name": "Tail Whip", "short": "WHIP", "cd": 4.0, "desc": "Spin and smack everything around you"},
+	"climb": {"name": "Wall Climb", "short": "CLIMB", "cd": 10.0, "dur": 8.0, "desc": "Run straight through trees and rocks"},
+	"fire": {"name": "Fire Breath", "short": "FIRE", "cd": 6.0, "dur": 1.4, "desc": "Breathe a blast of fire"},
+	"dash": {"name": "Speed Dash", "short": "DASH", "cd": 4.0, "dur": 0.9, "desc": "Zoom forward super fast"},
+	"armour": {"name": "Armour Scales", "short": "ARMOUR", "cd": 12.0, "dur": 5.0, "desc": "Take much less damage for a while"},
+	"glide": {"name": "Glide", "short": "GLIDE", "cd": 8.0, "dur": 3.0, "desc": "Float through the air"},
+	"nightvision": {"name": "Night Vision", "short": "SLOW-MO", "cd": 12.0, "dur": 4.0, "desc": "Everything around you slows down"},
+	"web": {"name": "Web Shot", "short": "WEB", "cd": 5.0, "desc": "Trap enemies in a sticky web"},
+	"megabite": {"name": "Mega Bite", "short": "MEGA", "cd": 5.0, "desc": "Chomp down with huge power"},
+	"burrow": {"name": "Burrow", "short": "BURROW", "cd": 9.0, "dur": 2.2, "desc": "Dig underground, then pop up and knock enemies flying"},
+	"groundpound": {"name": "Ground Pound", "short": "POUND", "cd": 6.0, "desc": "Smash the ground and stun everything around you"},
+	"icebreath": {"name": "Ice Breath", "short": "ICE", "cd": 7.0, "dur": 1.3, "desc": "Breathe icy wind that freezes enemies"},
+	"sandtornado": {"name": "Sand Tornado", "short": "TORNADO", "cd": 8.0, "desc": "Send a spinning tornado that drags enemies along"},
+	"shellspin": {"name": "Shell Spin", "short": "SPIN", "cd": 9.0, "dur": 2.4, "desc": "Spin like a top: hit everything and shrug off damage"},
+	"pounce": {"name": "Pounce", "short": "POUNCE", "cd": 4.5, "desc": "Leap at the closest enemy and land a big hit"},
+}
+const SKILL_GOALS := {"pounce": ["world", 8], "groundpound": ["runner", 800], "burrow": ["hunt", 450], "shellspin": ["world", 32], "icebreath": ["wins", 6],
+	"sandtornado": ["world", 42], "climb": ["world", 14], "camo": ["hunt", 350], "dash": ["runner", 500], "armour": ["wins", 1], "fire": ["world", 20],
+	"glide": ["runner", 1000], "web": ["hunt", 700], "nightvision": ["wins", 4]}
+const START_SKILLS := ["venom", "tailwhip", "megabite"]
+
+# ---------------------------------------------------------------- artifacts and chests
+const RARITY := {
+	"common": {"name": "Common", "color": Color("5fd35f"), "dust": 5, "cost": 30},
+	"rare": {"name": "Rare", "color": Color("4aa8ff"), "dust": 10, "cost": 60},
+	"epic": {"name": "Epic", "color": Color("b06cff"), "dust": 20, "cost": 120},
+	"legendary": {"name": "Legendary", "color": Color("ffc83a"), "dust": 40, "cost": 250},
+	"mythic": {"name": "Mythic", "color": Color("ff4fa0"), "dust": 80, "cost": 9999},
+}
+const ARTIFACTS := {
+	"lucky_clover": {"name": "Lucky Clover", "rarity": "common"},
+	"swift_feather": {"name": "Swift Feather", "rarity": "common"},
+	"shell_charm": {"name": "Shell Charm", "rarity": "common"},
+	"bug_magnet": {"name": "Bug Magnet", "rarity": "rare", "desc": "Bugs and XP orbs drift towards you"},
+	"sand_hourglass": {"name": "Sand Hourglass", "rarity": "rare"},
+	"thunder_fang": {"name": "Thunder Fang", "rarity": "rare"},
+	"jungle_vine": {"name": "Jungle Vine", "rarity": "rare"},
+	"frost_crystal": {"name": "Frost Crystal", "rarity": "epic", "desc": "Your bites freeze enemies for a moment"},
+	"shadow_cloak": {"name": "Shadow Cloak", "rarity": "epic", "desc": "Bigger creatures notice you much later"},
+	"rhino_horn": {"name": "Rhino Horn", "rarity": "epic"},
+	"sun_stone": {"name": "Sun Stone", "rarity": "epic", "desc": "Every few seconds a burst of sunlight burns enemies around you"},
+	"frost_fang": {"name": "Frost Fang", "rarity": "epic", "desc": "Bites do 20% more damage and freeze enemies for longer"},
+	"phoenix_ember": {"name": "Phoenix Ember", "rarity": "legendary", "desc": "Once per game, come back to life"},
+	"lokis_collar": {"name": "Loki's Collar", "rarity": "legendary", "desc": "A big bark knocks nearby enemies away every few seconds", "goal": ["boss", 1, "Beat Loki in Open World"]},
+	"thorn_crown": {"name": "Thorns Aura", "rarity": "legendary", "desc": "Golden thorns hurt any creature that comes close", "goal": ["wins", 8, "Win 8 battles"]},
+	"ancient_shell": {"name": "Ancient Shell", "rarity": "legendary", "goal": ["world:amazon", 1, "Beat Old Shellby in the Amazon"]},
+	"phoenix_feather": {"name": "Phoenix Feather", "rarity": "legendary", "goal": ["world:desert", 1, "Beat Blaze in the Desert"]},
+	"celestial_claw": {"name": "Celestial Claw", "rarity": "legendary", "goal": ["world:ice", 1, "Beat the Celestial Tigress"]},
+	"mantis_crown": {"name": "Mantis Crown", "rarity": "mythic", "goal": ["mantisStage", 1, "Beat the Mantis King"]},
+}
+const ART_ORDER := ["lucky_clover", "swift_feather", "shell_charm", "bug_magnet", "sand_hourglass", "thunder_fang", "jungle_vine", "frost_crystal", "shadow_cloak",
+	"rhino_horn", "sun_stone", "frost_fang", "phoenix_ember", "lokis_collar", "thorn_crown", "ancient_shell", "phoenix_feather", "celestial_claw", "mantis_crown"]
+const BOSS_ART := {"forest": "lokis_collar", "amazon": "ancient_shell", "desert": "phoenix_feather", "ice": "celestial_claw"}
+const ART_LEVELS := [1, 6, 16, 31, 51]
+const DROPS := {"common": [["common", 85], ["rare", 15]], "rare": [["common", 30], ["rare", 60], ["epic", 10]],
+	"epic": [["rare", 40], ["epic", 60]], "legendary": [["epic", 60], ["legendary", 40]]}
+
+## What an artifact does at a level (the numbers grow 20% per level, defence 10%).
+static func art_desc(k: String, lv: int, mantis_stage := 1) -> String:
+	lv = maxi(1, lv)
+	var K := 1.0 + (lv - 1) * 0.2
+	var Kd := 1.0 + (lv - 1) * 0.1
+	match k:
+		"mantis_crown":
+			var b := (clampi(mantis_stage, 1, 3) - 1) * 5
+			return "Faster, stronger and tougher: +%d%% speed, +%d%% damage, %d%% less damage taken" % [15 + b, 25 + b, 25 + b]
+		"lucky_clover": return "+%d%% growth from every meal in Open World" % roundi(20 * K)
+		"swift_feather": return "+%d%% speed" % roundi(10 * K)
+		"shell_charm": return "Take %d%% less damage" % roundi(20 * Kd)
+		"sand_hourglass": return "Skills recharge %d%% faster" % roundi(25 * K)
+		"thunder_fang": return "Bites and attacks do %d%% more damage" % roundi(25 * K)
+		"rhino_horn": return "Bites hit %d%% harder and knock enemies back" % roundi(15 * K)
+		"ancient_shell": return "Take %d%% less damage and never get knocked back" % roundi(40 * Kd)
+		"phoenix_feather": return "Skills recharge %d%% faster. When your health gets low, burst into flames" % roundi(40 * Kd)
+		"celestial_claw": return "Every 5th bite is a star strike: %sx damage and a stun" % str(snappedf(3 * Kd, 0.1))
+		"jungle_vine": return "Heal %.1f%% of your health every second" % (1.2 * K)
+	var d: String = ARTIFACTS[k].get("desc", "")
+	return d + (" (Level %d: %d%% stronger)" % [lv, roundi((K - 1) * 100)] if lv > 1 else "")
+
+static func goal_line(g: Array) -> String:
+	match g[0]:
+		"world": return "Reach level %d in Open World" % g[1]
+		"hunt": return "Score %d in Bug Hunt" % g[1]
+		"runner": return "Score %d in Endless Runner" % g[1]
+		"wins": return "Win %d battles" % g[1]
+	return ""

@@ -30,6 +30,9 @@ func reset() -> void:
 	action_left = 0.0
 	cur_anim = ""
 	visible = true
+	if tag == "golden":
+		set_tint(null)
+	tag = ""
 	set_anim(true)
 	play("idle")
 
@@ -62,3 +65,26 @@ var leap_t := -1.0
 var sum_t := -1.0
 var busy := 0.0
 var name_txt := ""
+var tag := ""          # Bug Hunt: cricket, fly, golden, beetle
+var hop := 0.0
+var hop_from := Vector3.ZERO
+var hop_to := Vector3.ZERO
+var hop_k := 1.0
+var goal := Vector3.ZERO
+
+## Gold paint for golden hoppers (null clears it).
+func set_tint(c) -> void:
+	var ms: Array = []
+	_meshes(model, ms)
+	for mi in ms:
+		for si in mi.mesh.get_surface_count():
+			if c == null:
+				mi.set_surface_override_material(si, null)
+			else:
+				var m = mi.mesh.surface_get_material(si)
+				if m is BaseMaterial3D:
+					var nm: BaseMaterial3D = m.duplicate()
+					nm.albedo_color = c
+					nm.emission_enabled = true
+					nm.emission = Color(c.r, c.g, c.b) * 0.25
+					mi.set_surface_override_material(si, nm)

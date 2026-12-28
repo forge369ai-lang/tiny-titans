@@ -44,6 +44,48 @@ var titan_said := false
 var eaten := 0
 var start_level := 1
 
+# skills (3 per creature) and the equipped artifact
+var skills: Array = []
+var skill_cd := [0.0, 0.0, 0.0]
+var fx := {}                   # skill -> seconds left
+var slam := ""                 # what happens when we land: jump, pound, pounce
+var leap_v := Vector3.ZERO     # pounce flight
+var dash_hit: Array = []
+var spin_t := 0.0
+var tornados: Array = []       # [node, vel, life, hit times {mob: t}]
+var flames: CPUParticles3D
+var art := ""
+var art_lv := 0
+var art_k := 1.0
+var art_kd := 1.0
+var art_t := {}
+var claw_n := 0
+var ember_used := false
+var feather_t := 0.0
+var slowmo := 0.0
+var chest: Node3D = null
+var chest_r := ""
+var chest_t := 40.0
+var found: Array = []
+var skill_btns: Array = []
+var bag_list: VBoxContainer
+var lab_skills: GridContainer
+var lab_arts: GridContainer
+var lab_info: Label
+var lab_pick: Array = []
+var lab_art := ""
+var lbl_dust: Label
+var podium: Node3D
+var mode := "world"            # world, hunt
+var bound_r := WORLD_R          # how far you can walk
+var hunt := {}
+var hunt_birds: Array = []
+var lbl_goals: Label
+var home_arrows: HBoxContainer
+var bag_info: Label
+var bag_chests: HBoxContainer
+var bag_grid: GridContainer
+
 # orbs
 var orbs: Array = []           # [pos: Vector3, val: float, pull: bool, sp: float, t: float]
 var orb_mm: MultiMesh
@@ -166,13 +208,20 @@ func _ready() -> void:
 	LEVELS[MAXLVL - 1] = MAXSIZE
 	Engine.max_fps = 60
 	_load_settings()
+	test_tools = Save.test_all
 	var pend: Dictionary = Save.pending
 	Save.pending = {}
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("world="):
 			pend = {"world": a.substr(6)} if a.substr(6) != "throne" else {"mode": "throne", "stage": 3}
+		if a == "mode=hunt":
+			pend = {"mode": "hunt"}
 	if pend.get("mode", "") == "throne":
 		W = Data.MAIN_STAGES[clampi(int(pend.get("stage", 1)) - 1, 0, 2)]
+	elif pend.get("mode", "") == "hunt":
+		mode = "hunt"
+		W = Data.world("forest")
+		bound_r = 27.0
 	else:
 		W = Data.world(pend.get("world", "forest"))
 	look = Data.LOOKS.get(W.get("look", W.key), Data.LOOKS.forest)
@@ -241,7 +290,7 @@ func _build_world() -> void:
 	vm.emission = Color(0.4, 0.9, 0.2)
 	_venom_mesh.material = vm
 
-	terrain = Terrain.new(WORLD_R)
+	terrain = Terrain.new(WORLD_R if mode == "world" else 30.0)
 	terrain.build(load(look.ground), look.tint)
 	add_child(terrain)
 	nature = Nature.new()
@@ -249,10 +298,44 @@ func _build_world() -> void:
 	var r2 := RandomNumberGenerator.new()
 	r2.seed = 42
 	var pack_key: String = "amazon" if W.key == "throne" else W.key
-	if pack_key == "forest":
+	if mode == "hunt":
+		nature.scatter_arena(terrain, r2, 28.0)
+	elif pack_key == "forest":
 		nature.scatter(terrain, r2)
 	else:
 		nature.scatter(terrain, r2, "res://assets/nature/%s/" % pack_key, Data.PACKS[pack_key], 1.0, Data.EDGES[pack_key])
+
+	# the stone podium your creature stands on at home
+	podium = Node3D.new()
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.62, 0.6, 0.56)
+	stone.roughness = 0.9
+	var top_m := StandardMaterial3D.new()
+	top_m.albedo_color = Color(0.85, 0.7, 0.35)
+	top_m.metallic = 0.4
+	top_m.roughness = 0.5
+	var base := CylinderMesh.new()
+	base.top_radius = 1.0
+	base.bottom_radius = 1.18
+	base.height = 0.42
+	base.radial_segments = 10
+	base.material = stone
+	var bmi := MeshInstance3D.new()
+	bmi.mesh = base
+	bmi.position.y = 0.21
+	podium.add_child(bmi)
+	var rim := CylinderMesh.new()
+	rim.top_radius = 1.04
+	rim.bottom_radius = 1.04
+	rim.height = 0.06
+	rim.radial_segments = 10
+	rim.material = top_m
+	var rmi := MeshInstance3D.new()
+	rmi.mesh = rim
+	rmi.position.y = 0.43
+	podium.add_child(rmi)
+	podium.visible = false
+	add_child(podium)
 
 	_make_player()
 
@@ -346,6 +429,7 @@ func start_game(from_level := 1) -> void:
 	swarm_t = 3.0
 	lives = 3
 	boss_dead = false
+	_setup_kit()
 	boss_panel.visible = false
 	lvl = from_level - 1
 	psize = LEVELS[lvl] if lvl > 0 else 0.6
@@ -359,7 +443,9 @@ func start_game(from_level := 1) -> void:
 			var o := card_options(1)
 			if o.size() > 0:
 				apply_card(o[0][0])
+	podium.visible = false
 	player.position = Vector3(0, terrain.height(0, 0), 0)
+	player.visible = true
 	player.dead = false
 	vel_y = 0.0
 	cam_yaw = 0.0
@@ -369,6 +455,9 @@ func start_game(from_level := 1) -> void:
 	_show("")
 	hud.visible = true
 	render_pw()
+	if mode == "hunt":
+		_hunt_start()
+		return
 	if lvl >= MAXLVL - 1:
 		get_tree().create_timer(2.5).timeout.connect(start_boss)
 	if W.get("main", false):
@@ -391,10 +480,44 @@ func apply_size() -> void:
 	hp = minf(max_hp, hp + (max_hp - om))
 
 func player_speed() -> float:
-	return 4.2 * (0.55 + 0.45 * pow(psize, 0.88)) * 1.3 * (1.0 + 0.08 * bo.get("speed", 0))
+	var m: float = 1.0 + 0.08 * bo.get("speed", 0)
+	if art == "swift_feather":
+		m *= 1.0 + 0.1 * art_k
+	elif art == "mantis_crown":
+		m *= 1.15 + (art_lv - 1) * 0.05
+	if fx.has("dash"):
+		m *= 2.6
+	if fx.has("climb"):
+		m *= 1.15
+	return 4.2 * (0.55 + 0.45 * pow(psize, 0.88)) * 1.3 * m
 
 func dmg_base() -> float:
-	return 9.0 * pow(psize, 1.25) * (1.0 + 0.12 * bo.get("power", 0))
+	var m: float = 1.0 + 0.12 * bo.get("power", 0)
+	if art == "thunder_fang":
+		m *= 1.0 + 0.25 * art_k
+	elif art == "mantis_crown":
+		m *= 1.25 + (art_lv - 1) * 0.05
+	return 9.0 * pow(psize, 1.25) * m
+
+## Share of damage that gets through (armour, shells, charms).
+func def_mul() -> float:
+	var m := 1.0
+	match art:
+		"shell_charm": m *= 1.0 - 0.2 * art_kd
+		"ancient_shell": m *= 1.0 - 0.4 * art_kd
+		"mantis_crown": m *= 1.0 - (0.25 + (art_lv - 1) * 0.05)
+	if fx.has("armour"):
+		m *= 0.45
+	if fx.has("shellspin"):
+		m *= 0.5
+	return maxf(0.2, m)
+
+func cd_mul() -> float:
+	if art == "sand_hourglass":
+		return 1.0 / (1.0 + 0.25 * art_k)
+	if art == "phoenix_feather":
+		return 1.0 / (1.0 + 0.4 * art_kd)
+	return 1.0
 
 func grow(gain: float) -> void:
 	var before := lvl
@@ -475,15 +598,22 @@ func _tick_play(dt: float) -> void:
 	right.y = 0
 	right = right.normalized()
 	var dir := (fwd * -mv.y + right * mv.x)
+	if fx.has("dash") and dir.length() < 0.1:
+		dir = player.facing
 	var moving := dir.length() > 0.08
 	var sp := player_speed()
 	if moving:
 		player.position += dir.limit_length(1.0) * sp * dt
 		player.face_towards(dir, dt, 12.0)
 		cam_yaw = lerp_angle(cam_yaw, player.heading, dt * 1.6)
-	_collide_player()
+	if leap_v.length_squared() > 0.0:
+		player.position += leap_v * dt
+	if not fx.has("climb"):
+		_collide_player()
+	else:
+		_keep_in_world()
 	# ---- jump & gravity ----
-	var g := 26.0 * pow(maxf(s, 0.5), 0.5)
+	var g := 26.0 * pow(maxf(s, 0.5), 0.5) * (0.25 if fx.has("glide") and vel_y < 0.0 else 1.0)
 	if want_jump:
 		if on_ground or jumps < 1 + bo.get("jump", 0):
 			if not on_ground:
@@ -498,9 +628,13 @@ func _tick_play(dt: float) -> void:
 	if player.position.y <= gy:
 		player.position.y = gy
 		vel_y = 0.0
+		if not on_ground and slam != "":
+			_land_slam()
 		on_ground = true
 		jumps = 0
+		leap_v = Vector3.ZERO
 	player.anim_tick(dt, moving)
+	_skills_tick(dt)
 	if player.blob.visible:
 		player.blob.position.y = (gy - player.position.y) / player.scale.y + 0.01 * player.base_len
 	# ---- bite ----
@@ -516,9 +650,17 @@ func _tick_play(dt: float) -> void:
 			var d: Vector3 = m.position - player.position
 			d.y = 0
 			if d.length() < reach + m.radius and (d.length() < m.radius or d.normalized().dot(player.facing) > 0.3):
-				hit_mob(m, dmg_base())
-	hp = minf(max_hp, hp + dt * max_hp * 0.012)
+				_bite_hit(m)
+	hp = minf(max_hp, hp + dt * max_hp * (0.012 + (0.012 * art_k if art == "jungle_vine" else 0.0)))
+	for i in 3:
+		skill_cd[i] = maxf(0.0, skill_cd[i] - dt)
+	_art_tick(dt)
+	_chest_tick(dt)
 	# ---- world ----
+	if mode == "hunt":
+		_hunt_tick(dt)
+		_hud()
+		return
 	if titan():
 		if not titan_said:
 			titan_said = true
@@ -540,6 +682,13 @@ func _tick_play(dt: float) -> void:
 		_die()
 	_hud()
 
+func _keep_in_world() -> void:
+	var l := Vector2(player.position.x, player.position.z).length()
+	var lim := bound_r - (10.0 if mode == "world" else 0.5)
+	if l > lim:
+		player.position.x *= lim / l
+		player.position.z *= lim / l
+
 func _collide_player() -> void:
 	var pr := psize * BODY * 0.3
 	for o in nature.obstacles:
@@ -553,7 +702,7 @@ func _collide_player() -> void:
 			player.position.x = o.x + dx / dd * mn
 			player.position.z = o.y + dz / dd * mn
 	var l := Vector2(player.position.x, player.position.z).length()
-	var lim := WORLD_R - 10.0
+	var lim := bound_r - (10.0 if mode == "world" else 0.5)
 	if l > lim:
 		player.position.x *= lim / l
 		player.position.z *= lim / l
@@ -570,12 +719,11 @@ func _update_camera(dt: float) -> void:
 	var back := Vector3(sin(cam_yaw), 0, cos(cam_yaw))
 	var target := focus - back * dist + Vector3(0, h, 0)
 	if state == "menu":
-		# the home screen: a slow turn around your creature, framed on the right of the screen
-		var a := Time.get_ticks_msec() * 0.00012
+		# the home screen: your creature on its podium, on the right of the screen, slowly turning
 		var f := player.footprint()
-		var side := Vector3(cos(a), 0, -sin(a)) * f * 0.75
-		focus = player.position + Vector3(0, f * 0.3, 0) - side
-		target = player.position + Vector3(sin(a) * f * 2.6, f * 0.9, cos(a) * f * 2.6) - side
+		player.rotation.y += dt * 0.35
+		focus = player.position + Vector3(-f * 0.85, f * 0.25, 0)
+		target = player.position + Vector3(-f * 0.85, f * 0.75, f * 2.7)
 		cam.global_position = target
 		cam.look_at(focus, Vector3.UP)
 		cam.far = 300.0
@@ -672,8 +820,11 @@ func hit_mob(m: Mob, dmg: float) -> void:
 		eat(m)
 
 func eat(m: Mob) -> void:
+	if mode == "hunt":
+		_hunt_eat(m)
+		return
 	m.alive = false
-	var gain := pow(m.size, 1.5) * 0.16 / sqrt(psize) * (0.3 if m.swarm else 1.0)
+	var gain := pow(m.size, 1.5) * 0.16 / sqrt(psize) * (0.3 if m.swarm else 1.0) * (1.0 + 0.2 * art_k if art == "lucky_clover" else 1.0)
 	hp = minf(max_hp, hp + max_hp * (0.02 if m.swarm else 0.08))
 	burst(m.position + Vector3(0, m.size * 0.5, 0), Color(0.72, 0.95, 0.3), 10, m.size)
 	eaten += 1
@@ -717,7 +868,10 @@ func _mobs_tick(dt: float) -> void:
 		m.atk -= dt
 		var v := Vector3.ZERO
 		if m.stun <= 0.0:
-			if m.swarm or (m.danger and dist < 9.0 * s + 6.0):
+			var notice := (9.0 * s + 6.0) * (0.45 if art == "shadow_cloak" else 1.0)
+			if fx.has("camo") or fx.has("burrow"):
+				notice = 0.0
+			if (m.swarm and not fx.has("camo") and not fx.has("burrow")) or (m.danger and dist < notice):
 				v = d.normalized() * m.speed
 			elif m.size < s * 0.8 and dist < 6.0 * s + 3.0:
 				v = -d.normalized() * m.speed * 1.1
@@ -727,7 +881,9 @@ func _mobs_tick(dt: float) -> void:
 		if m.knock.length_squared() > 0.01:
 			v += m.knock
 			m.knock *= pow(0.02, dt)
-		m.position += v * dt
+		if art == "bug_magnet" and not m.swarm and not m.danger and dist < 14.0 * s:
+			v += d.normalized() * m.speed * 0.6 * art_k
+		m.position += v * dt * (0.4 if slowmo > 0.0 else 1.0)
 		var gy := terrain.height(m.position.x, m.position.z)
 		m.position.y = gy + (m.size * 1.2 + sin(Time.get_ticks_msec() * 0.004 + m.wander) * 0.2 * m.size if m.fly else 0.0)
 		m.face_towards(v, dt, 8.0)
@@ -746,14 +902,22 @@ func _mobs_tick(dt: float) -> void:
 				eat(m)
 
 func hurt_player(frac: float) -> void:
-	if inv > 0.0:
+	if inv > 0.0 or fx.has("burrow"):
 		return
-	hp -= max_hp * frac
+	hp -= max_hp * frac * def_mul()
 	inv = 0.35
 	player.act("hurt")
 
 ## Out of health: lose a life and come back, or the run ends.
 func _die() -> void:
+	if art == "phoenix_ember" and not ember_used and not boss_dead:
+		ember_used = true
+		hp = max_hp * minf(1.0, 0.6 * art_kd)
+		inv = 3.0
+		ring(player.position, Color(1, 0.48, 0.16), 4.0 + psize * 2.0)
+		burst(player.position + Vector3(0, psize * 0.6, 0), Color(1, 0.48, 0.16), 50, psize)
+		say("Phoenix Ember! You rise again!", 2.4)
+		return
 	if lives > 1:
 		lives -= 1
 		hp = max_hp
@@ -806,7 +970,7 @@ func drop_orb(pos: Vector3, val: float) -> void:
 
 func _orbs_tick(dt: float) -> void:
 	var s := psize
-	var mag: float = s * BODY * 0.3 * 3.0 + s * (1.5 + 1.2 * bo.get("magnet", 0))
+	var mag: float = (s * BODY * 0.3 * 3.0 + s * (1.5 + 1.2 * bo.get("magnet", 0))) * (1.0 + 0.5 * art_k if art == "bug_magnet" else 1.0)
 	var got := 0.0
 	var keep: Array = []
 	var center := player.position + Vector3(0, s * 0.5, 0)
@@ -1043,6 +1207,8 @@ func _powers(dt: float) -> void:
 			var step := (14.0 + 6.0 * sqrt(s)) * sqrt(s) * dt * 2.0
 			if to.length() < t.radius + 0.3 * s or to.length() < step:
 				hit_mob(t, sh[2])
+				if sh.size() > 4 and sh[4] == "web" and t != boss and is_instance_valid(t):
+					t.stun = maxf(t.stun, 1.8)
 				burst(sh[0].global_position, Color(0.6, 1, 0.35), 8, s * 0.5)
 				sh[3] = 0.0
 			else:
@@ -1174,7 +1340,7 @@ func _boss_tick(dt: float) -> void:
 			m.act("react")
 			say("%s is charging! Jump aside!" % m.name_txt, 1.2)
 	if v.length_squared() > 0.01:
-		m.position += v * dt
+		m.position += v * dt * (0.4 if slowmo > 0.0 else 1.0)
 		if m.charge <= 0.0:
 			m.face_towards(v, dt, 6.0)
 	elif dist > 1.0 and m.dizzy <= 0.0 and m.wind <= 0.0:
@@ -1344,6 +1510,836 @@ func _victory_ring(i: int) -> void:
 	ring(boss.position, cols[i % 4], boss_len * (0.6 + i * 0.25))
 	burst(boss.position + Vector3(0, boss_len * 0.4, 0), cols[i % 3], 30, boss_len * 0.15)
 
+
+# =====================================================================
+# Skills, artifacts and chests (the same set as the web game)
+func _setup_kit() -> void:
+	var L := Save.loadout(player.species)
+	skills = L.skills
+	art = L.artifact
+	art_lv = Save.art_level(art) if art != "" else 0
+	art_k = 1.0 + (art_lv - 1) * 0.2 if art_lv > 0 else 1.0
+	art_kd = 1.0 + (art_lv - 1) * 0.1 if art_lv > 0 else 1.0
+	skill_cd = [0.0, 0.0, 0.0]
+	fx = {}
+	slam = ""
+	leap_v = Vector3.ZERO
+	art_t = {}
+	claw_n = 0
+	ember_used = false
+	feather_t = 0.0
+	slowmo = 0.0
+	found = []
+	chest_t = 40.0
+	if chest:
+		chest.queue_free()
+		chest = null
+	for t in tornados:
+		t[0].queue_free()
+	tornados.clear()
+	_set_ghost(false)
+	for i in skill_btns.size():
+		skill_btns[i].visible = i < skills.size()
+	_skill_hud()
+
+func _targets(at: Vector3, r: float) -> Array:
+	var out: Array = []
+	for m in mobs:
+		if not m.alive:
+			continue
+		var d: Vector3 = m.position - at
+		d.y = 0
+		if d.length() < r + m.radius:
+			out.append(m)
+	return out
+
+func _knock(m: Mob, from: Vector3, power: float, stun := 0.0) -> void:
+	if m == boss or not is_instance_valid(m) or not m.alive:
+		return
+	var d: Vector3 = m.position - from
+	d.y = 0
+	m.knock = d.normalized() * power * sqrt(psize)
+	m.stun = maxf(m.stun, stun)
+
+func _skill_dmg(web: float) -> float:
+	return dmg_base() * web / 9.0
+
+func use_skill(i: int) -> void:
+	if i >= skills.size() or skill_cd[i] > 0.0 or state != "play":
+		return
+	var k: String = skills[i]
+	var S: Dictionary = Data.SKILLS[k]
+	skill_cd[i] = S.cd * cd_mul()
+	if S.has("dur"):
+		fx[k] = S.dur
+	var u := psize
+	var P := player.position
+	var F := player.facing
+	var jv := sqrt(2.0 * 26.0 * pow(maxf(u, 0.5), 0.5) * 1.3 * u * BODY)
+	match k:
+		"superjump":
+			vel_y = jv * 1.75
+			on_ground = false
+			slam = "jump"
+			ring(P, Color(0.72, 0.95, 0.3), 2.4 * u)
+			player.act("jump")
+		"tongue":
+			player.act("react")
+			var best: Mob = null
+			var bd := 7.5 * u
+			for m in mobs:
+				if m.alive and m != boss and m.position.distance_to(P) < bd:
+					bd = m.position.distance_to(P)
+					best = m
+			if best:
+				if best.size < u * 0.8 and not best.swarm:
+					eat(best)
+				else:
+					best.position = best.position.lerp(P + F * (best.radius + u), 0.85)
+					hit_mob(best, _skill_dmg(6))
+			for o in orbs:
+				if o[0].distance_to(P) < 7.5 * u * 1.5:
+					o[2] = true
+		"camo":
+			_set_ghost(true)
+		"venom", "web":
+			_shoot(k)
+		"tailwhip":
+			player.act("react")
+			ring(P, Color(1, 0.8, 0.4), 2.8 * u)
+			for m in _targets(P, 2.6 * u):
+				hit_mob(m, _skill_dmg(12))
+				_knock(m, P, 6.0)
+		"fire", "icebreath":
+			player.act("react")
+			_flame(k == "icebreath")
+		"dash":
+			dash_hit = []
+		"glide":
+			vel_y = maxf(vel_y, jv * 0.35)
+			on_ground = false
+		"nightvision":
+			slowmo = Data.SKILLS[k].dur
+		"megabite":
+			player.act("attack")
+			for m in _targets(P, 2.2 * u):
+				var d: Vector3 = m.position - P
+				d.y = 0
+				if d.length() < m.radius or d.normalized().dot(F) > 0.3:
+					hit_mob(m, _skill_dmg(26))
+					burst(m.position + Vector3(0, m.size * 0.5, 0), Color.WHITE, 20, u * 0.6)
+		"burrow":
+			burst(P + Vector3(0, 0.2 * u, 0), Color(0.54, 0.42, 0.23), 26, u * 0.6)
+			ring(P, Color(0.54, 0.42, 0.23), 2.0 * u)
+			player.visible = false
+		"groundpound":
+			if on_ground:
+				vel_y = jv * 0.7
+				on_ground = false
+				get_tree().create_timer(0.22).timeout.connect(func(): if not on_ground: vel_y = -26.0 * sqrt(u) * 2.0)
+			else:
+				vel_y = -26.0 * sqrt(u) * 2.0
+			slam = "pound"
+		"sandtornado":
+			_tornado()
+		"shellspin":
+			ring(P, Color(0.42, 0.82, 0.63), 2.4 * u)
+			spin_t = 0.0
+		"pounce":
+			var best: Mob = null
+			var bd := 9.0 * u
+			for m in mobs:
+				if m.alive and m.position.distance_to(P) < bd:
+					bd = m.position.distance_to(P)
+					best = m
+			var dir := F
+			if best:
+				dir = best.position - P
+				dir.y = 0
+				dir = dir.normalized()
+				player.face_towards(dir, 1.0, 100.0)
+			leap_v = dir * minf(16.0, 4.0 + bd / u * 1.6) * u * 0.9
+			vel_y = jv * 0.85
+			on_ground = false
+			slam = "pounce"
+			player.act("jump")
+	say("%s!" % S.name, 0.9)
+
+func _set_ghost(on: bool) -> void:
+	var ms: Array = []
+	player._meshes(player.model, ms)
+	for mi in ms:
+		mi.transparency = 0.75 if on else 0.0
+
+func _land_slam() -> void:
+	var u := psize
+	var P := player.position
+	var kind := slam
+	slam = ""
+	match kind:
+		"pound":
+			ring(P, Color(1, 0.69, 0.23), 4.5 * u)
+			ring(P, Color.WHITE, 3.0 * u)
+			burst(P + Vector3(0, 0.3 * u, 0), Color(0.78, 0.63, 0.44), 30, u * 0.8)
+			for m in _targets(P, 3.6 * u):
+				hit_mob(m, _skill_dmg(18))
+				_knock(m, P, 7.0, 1.0)
+		"pounce":
+			ring(P, Color(1, 0.83, 0.28), 2.4 * u)
+			for m in _targets(P, 1.9 * u + psize * BODY * 0.3):
+				hit_mob(m, _skill_dmg(22))
+				_knock(m, P, 2.0, 0.6)
+				burst(m.position + Vector3(0, m.size * 0.5, 0), Color.WHITE, 16, u * 0.5)
+		"jump":
+			ring(P, Color(0.72, 0.95, 0.3), 3.0 * u)
+			for m in _targets(P, 2.2 * u):
+				hit_mob(m, _skill_dmg(12))
+
+func _skills_tick(dt: float) -> void:
+	var u := psize
+	var P := player.position
+	slowmo = maxf(0.0, slowmo - dt)
+	for k in fx.keys():
+		fx[k] -= dt
+		if fx[k] <= 0.0:
+			fx.erase(k)
+			match k:
+				"camo":
+					_set_ghost(false)
+				"burrow":
+					player.visible = true
+					ring(P, Color(0.54, 0.42, 0.23), 3.2 * u)
+					burst(P + Vector3(0, 0.3 * u, 0), Color(0.54, 0.42, 0.23), 30, u * 0.7)
+					player.act("react")
+					for m in _targets(P, 2.8 * u):
+						hit_mob(m, _skill_dmg(16))
+						_knock(m, P, 9.0, 0.5)
+				"fire", "icebreath":
+					if flames:
+						flames.emitting = false
+	# breath: a cone in front of you
+	for k in ["fire", "icebreath"]:
+		if fx.has(k):
+			if flames:
+				flames.global_position = P + player.facing * psize * BODY * 0.4 + Vector3(0, u * 0.45, 0)
+				flames.direction = player.facing
+			for m in _targets(P, 4.0 * u + psize * BODY * 0.3):
+				var d: Vector3 = m.position - P
+				d.y = 0
+				if d.length() < m.radius or d.normalized().dot(player.facing) > 0.55:
+					hit_mob(m, _skill_dmg(24 if k == "fire" else 12) * dt)
+					if k == "icebreath" and m != boss:
+						m.stun = maxf(m.stun, 0.5)
+	if fx.has("shellspin"):
+		player.rotation.y += dt * 18.0
+		spin_t -= dt
+		if spin_t <= 0.0:
+			spin_t = 0.3
+			for m in _targets(P, psize * BODY * 0.3 + 0.5 * u):
+				hit_mob(m, _skill_dmg(7))
+				_knock(m, P, 6.0)
+	if fx.has("dash"):
+		for m in _targets(P, psize * BODY * 0.3 + 0.2 * u):
+			if not m in dash_hit:
+				dash_hit.append(m)
+				hit_mob(m, _skill_dmg(10))
+				if m != boss and is_instance_valid(m):
+					m.knock = player.facing * 7.0 * sqrt(u)
+	# tornados travel on their own
+	var keep: Array = []
+	for t in tornados:
+		t[2] -= dt
+		var n: Node3D = t[0]
+		n.position += t[1] * dt
+		n.position.y = terrain.height(n.position.x, n.position.z)
+		n.rotation.y += dt * 9.0
+		for m in _targets(n.position, 1.6 * u):
+			if m != boss:
+				var d: Vector3 = n.position - m.position
+				d.y = 0
+				m.position += d.normalized() * dt * 4.0 * u + t[1] * dt * 0.8
+			var nt: float = t[3].get(m, 0.0) - dt
+			if nt <= 0.0:
+				t[3][m] = 0.45
+				hit_mob(m, _skill_dmg(7))
+				if m != boss and is_instance_valid(m):
+					m.stun = maxf(m.stun, 0.5)
+			else:
+				t[3][m] = nt
+		if t[2] <= 0.0:
+			n.queue_free()
+		else:
+			keep.append(t)
+	tornados = keep
+	_skill_hud()
+
+func _shoot(k: String) -> void:
+	var u := psize
+	var ball := MeshInstance3D.new()
+	ball.mesh = _venom_mesh
+	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if k == "web":
+		var wm := StandardMaterial3D.new()
+		wm.albedo_color = Color(0.96, 0.96, 0.96)
+		ball.material_override = wm
+	ball.scale = Vector3.ONE * u * 1.4
+	add_child(ball)
+	ball.global_position = player.position + player.facing * psize * BODY * 0.4 + Vector3(0, u * 0.5, 0)
+	var t := _nearest(player.position + player.facing * 6.0 * u, 7.0 * u, [])
+	if t == null:
+		# nothing ahead: fly straight and fade out
+		var tw := create_tween()
+		tw.tween_property(ball, "global_position", ball.global_position + player.facing * 12.0 * u, 0.6)
+		tw.tween_callback(ball.queue_free)
+		return
+	shots.append([ball, t, _skill_dmg(15) if k == "venom" else _skill_dmg(6), 3.0, k])
+
+func _flame(ice: bool) -> void:
+	if flames == null:
+		flames = CPUParticles3D.new()
+		flames.amount = 60
+		flames.lifetime = 0.45
+		var fm := SphereMesh.new()
+		fm.radius = 0.12
+		fm.height = 0.24
+		fm.radial_segments = 6
+		fm.rings = 3
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.vertex_color_use_as_albedo = true
+		fm.material = mat
+		flames.mesh = fm
+		flames.spread = 18.0
+		flames.gravity = Vector3.ZERO
+		add_child(flames)
+	var u := psize
+	flames.color_ramp = Gradient.new()
+	flames.color_ramp.set_color(0, Color(0.75, 0.94, 1.0) if ice else Color(1.0, 0.85, 0.3))
+	flames.color_ramp.set_color(1, Color(0.23, 0.66, 1.0, 0.0) if ice else Color(1.0, 0.3, 0.1, 0.0))
+	flames.initial_velocity_min = 7.0 * u
+	flames.initial_velocity_max = 10.0 * u
+	flames.scale_amount_min = u * 1.5
+	flames.scale_amount_max = u * 2.6
+	flames.emitting = true
+
+func _tornado() -> void:
+	var u := psize
+	var g := Node3D.new()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.88, 0.72, 0.47, 0.55)
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for i in 4:
+		var c := CylinderMesh.new()
+		c.top_radius = 0.55 + i * 0.32
+		c.bottom_radius = 0.12 + i * 0.18
+		c.height = 0.9
+		c.cap_top = false
+		c.cap_bottom = false
+		c.radial_segments = 12
+		var mi := MeshInstance3D.new()
+		mi.mesh = c
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position.y = 0.45 + i * 0.75
+		g.add_child(mi)
+	g.scale = Vector3.ONE * u
+	add_child(g)
+	g.position = player.position + player.facing * (psize * BODY * 0.4 + 0.6 * u)
+	tornados.append([g, player.facing * 7.0 * sqrt(u) * u, 3.0, {}])
+
+## A bite, with whatever the equipped artifact adds to it.
+func _bite_hit(m: Mob) -> void:
+	var d := dmg_base()
+	if art == "rhino_horn":
+		d *= 1.0 + 0.15 * art_k
+		_knock(m, player.position, 8.0)
+	if art == "celestial_claw":
+		claw_n += 1
+		if claw_n % 5 == 0:
+			d *= 3.0 * art_kd
+			if m != boss:
+				m.stun = maxf(m.stun, 1.0)
+			ring(m.position, Color(0.78, 0.72, 1.0), 2.5 * psize)
+			burst(m.position + Vector3(0, m.size * 0.5, 0), Color.WHITE, 26, psize * 0.6)
+			say("Star strike!", 0.7)
+	hit_mob(m, d)
+	if (art == "frost_crystal" or art == "frost_fang") and m != boss and is_instance_valid(m) and m.alive:
+		m.stun = maxf(m.stun, (1.4 if art == "frost_fang" else 0.9) * art_kd)
+		burst(m.position + Vector3(0, m.size * 0.5, 0), Color(0.62, 0.91, 1.0), 10, psize * 0.4)
+
+func _art_tick(dt: float) -> void:
+	if art == "":
+		return
+	var u := psize
+	var P := player.position
+	var pr := psize * BODY * 0.3
+	match art:
+		"thorn_crown":
+			art_t.th = art_t.get("th", 0.0) - dt
+			if art_t.th <= 0.0:
+				art_t.th = 0.5
+				for m in _targets(P, pr + 1.2 * u):
+					hit_mob(m, _skill_dmg(7) * art_k)
+					burst(m.position + Vector3(0, 0.4 * u, 0), Color(1, 0.78, 0.23), 8, u * 0.4)
+		"lokis_collar":
+			art_t.bark = art_t.get("bark", 3.0) - dt
+			if art_t.bark <= 0.0:
+				var near := _targets(P, pr + 3.2 * u)
+				if near.size() > 0:
+					art_t.bark = 7.0 / art_kd
+					ring(P, Color(1, 0.78, 0.23), 4.5 * u)
+					say("WOOF!", 0.8)
+					for m in near:
+						hit_mob(m, _skill_dmg(6))
+						_knock(m, P, 9.0, 0.6)
+				else:
+					art_t.bark = 0.5
+		"sun_stone":
+			art_t.sun = art_t.get("sun", 4.0) - dt
+			if art_t.sun <= 0.0:
+				var near := _targets(P, pr + 3.0 * u)
+				if near.size() > 0:
+					art_t.sun = 6.0 / art_kd
+					ring(P, Color(1, 0.88, 0.48), 4.2 * u)
+					burst(P + Vector3(0, u, 0), Color(1, 0.94, 0.63), 24, u * 0.7)
+					for m in near:
+						hit_mob(m, _skill_dmg(11) * art_k)
+				else:
+					art_t.sun = 0.5
+		"phoenix_feather":
+			feather_t -= dt
+			if feather_t <= 0.0 and hp > 0.0 and hp < max_hp * 0.3:
+				feather_t = 60.0 / art_kd
+				_flame(false)
+				fx["fire"] = 1.4
+				ring(P, Color(1, 0.48, 0.16), 4.5 * u)
+				burst(P + Vector3(0, 0.8 * u, 0), Color(1, 0.63, 0.25), 40, u)
+				say("Phoenix Feather!", 1.2)
+				for m in _targets(P, pr + 3.4 * u):
+					hit_mob(m, _skill_dmg(22) * art_k)
+					_knock(m, P, 8.0)
+
+# ---- chests: every minute or so one appears nearby, marked by a beam of light
+func _chest_tick(dt: float) -> void:
+	if boss or W.get("main", false):
+		return
+	var u := psize
+	if chest == null:
+		chest_t -= dt
+		if chest_t <= 0.0:
+			chest_r = _roll_chest(minf(12.0, (lvl + 1) / 4.0))
+			var a := cam_yaw + rng.randf_range(-0.9, 0.9)
+			var d := rng.randf_range(10.0, 20.0) * maxf(u, 0.8)
+			var at := player.position + Vector3(sin(a), 0, cos(a)) * d
+			var l := Vector2(at.x, at.z).length()
+			if l > WORLD_R - 20.0:
+				at *= (WORLD_R - 20.0) / l
+			at.y = terrain.height(at.x, at.z)
+			chest = _make_chest(chest_r, u * 1.1)
+			chest.position = at
+			var rn: String = Data.RARITY[chest_r].name
+			say("%s %s chest appeared nearby! Follow the light." % ["An" if rn[0] in "AEIOU" else "A", rn], 2.6)
+		return
+	chest.rotation.y += dt * 0.6
+	var dd := Vector2(player.position.x - chest.position.x, player.position.z - chest.position.z).length()
+	if dd < psize * BODY * 0.3 + u * 0.9:
+		Save.add_chest(chest_r)
+		found.append(chest_r)
+		ring(chest.position, Data.RARITY[chest_r].color, 3.0 * u)
+		burst(chest.position + Vector3(0, 0.6 * u, 0), Color(1, 0.78, 0.23), 40, u)
+		say("%s chest! Open it in your Bag." % Data.RARITY[chest_r].name, 2.4)
+		chest.queue_free()
+		chest = null
+		chest_t = rng.randf_range(55.0, 85.0)
+
+func _roll_chest(bias: float) -> String:
+	var w := [["common", 60.0 - bias * 2.0], ["rare", 28.0 + bias], ["epic", 10.0 + bias * 0.6], ["legendary", 2.0 + bias * 0.4]]
+	var tot := 0.0
+	for e in w:
+		tot += maxf(0.0, e[1])
+	var r := rng.randf() * tot
+	for e in w:
+		r -= maxf(0.0, e[1])
+		if r <= 0.0:
+			return e[0]
+	return "common"
+
+func _make_chest(rarity: String, size: float) -> Node3D:
+	var g := Node3D.new()
+	var m := ModelUtil.instance("res://assets/props/chest_%s.glb" % rarity)
+	var bb := ModelUtil.aabb_of(m)
+	m.scale = Vector3.ONE * size / maxf(0.01, maxf(bb.size.x, bb.size.z))
+	g.add_child(m)
+	var ap := ModelUtil.find_anim(m)
+	if ap and ap.has_animation("idle"):
+		ModelUtil.loop_anims(ap, ["idle"])
+		ap.play("idle")
+	var beam := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.22
+	cm.bottom_radius = 0.32
+	cm.height = 1.0
+	cm.cap_top = false
+	cm.cap_bottom = false
+	beam.mesh = cm
+	var bm := StandardMaterial3D.new()
+	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var c: Color = Data.RARITY[rarity].color
+	bm.albedo_color = Color(c.r, c.g, c.b, 0.35)
+	beam.material_override = bm
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beam.scale = Vector3(size, size * 12.0, size)
+	beam.position.y = size * 6.0
+	g.add_child(beam)
+	add_child(g)
+	return g
+
+func _skill_hud() -> void:
+	for i in skill_btns.size():
+		if i >= skills.size():
+			continue
+		var b: Button = skill_btns[i]
+		var S: Dictionary = Data.SKILLS[skills[i]]
+		var cd: float = skill_cd[i]
+		b.text = S.short if cd <= 0.0 else "%s\n%d" % [S.short, ceili(cd)]
+		b.modulate = Color.WHITE if cd <= 0.0 else Color(0.6, 0.6, 0.6)
+
+
+# =====================================================================
+# Bug Hunt: a small arena, a shopping list of bugs per level, a timer and birds
+const HUNT_NAMES := {"cricket": ["cricket", "crickets"], "fly": ["fly", "flies"], "golden": ["golden hopper", "golden hoppers"], "beetle": ["beetle", "beetles"]}
+
+func _hunt_goals(L: int) -> Dictionary:
+	match L:
+		1: return {"cricket": 5}
+		2: return {"cricket": 6, "fly": 2}
+		3: return {"cricket": 6, "fly": 3, "golden": 1}
+		4: return {"cricket": 7, "fly": 3, "beetle": 1}
+		5: return {"cricket": 8, "fly": 4, "golden": 1, "beetle": 1}
+	return {"cricket": mini(14, 6 + L), "fly": mini(9, 2 + L / 2), "golden": mini(4, L / 3), "beetle": mini(4, (L - 2) / 2)}
+
+func _hunt_start() -> void:
+	psize = 1.0
+	lvl = 0
+	apply_size()
+	hunt = {"level": 0, "goal": {}, "got": {}, "time": 0.0, "score": 0, "bird_t": 8.0}
+	for b in hunt_birds:
+		b.node.queue_free()
+		b.shadow.queue_free()
+	hunt_birds.clear()
+	lbl_goals.visible = true
+	_hunt_next(true)
+
+func _hunt_goal_text() -> String:
+	var parts: Array = []
+	for k in hunt.goal:
+		var n: int = hunt.goal[k]
+		parts.append("%d %s" % [n, HUNT_NAMES[k][1] if n > 1 else HUNT_NAMES[k][0]])
+	return ", ".join(parts)
+
+func _hunt_next(first: bool) -> void:
+	hunt.level += 1
+	var L: int = hunt.level
+	hunt.goal = _hunt_goals(L)
+	hunt.got = {}
+	var n := 0
+	for k in hunt.goal:
+		hunt.got[k] = 0
+		n += hunt.goal[k]
+	var add := roundi(40 + n * 5.5)
+	hunt.time = minf(180.0, (0.0 if first else hunt.time) + add)
+	var want_b := 0 if L < 4 else 1 if L < 7 else 2 if L < 10 else 3
+	if hunt.goal.has("beetle"):
+		want_b = maxi(want_b, 1)
+	var cur := mobs.filter(func(m): return m.tag == "beetle" and m.alive).size()
+	for i in range(cur, want_b):
+		_hunt_beetle()
+	_hunt_render()
+	if first:
+		say("Level 1: catch 5 crickets!", 2.6)
+	else:
+		say("LEVEL %d!  %s  (+%ds)" % [L, _hunt_goal_text(), add], 2.6)
+		ring(player.position, Color(1, 0.83, 0.28), 5.0)
+		burst(player.position + Vector3(0, 1, 0), Color(1, 0.83, 0.28), 40, 1.0)
+		player.act("happy")
+
+func _hunt_render() -> void:
+	var lines: Array = ["LEVEL %d" % hunt.level]
+	for k in hunt.goal:
+		var g: int = mini(hunt.goal[k], hunt.got[k])
+		var done: bool = g >= hunt.goal[k]
+		lines.append("%s  %s" % [HUNT_NAMES[k][1].capitalize(), "done" if done else "%d/%d" % [g, hunt.goal[k]]])
+	lbl_goals.text = "\n".join(lines)
+
+func _hunt_free_spot() -> Vector3:
+	for k in 40:
+		var a := rng.randf() * TAU
+		var d := sqrt(rng.randf()) * (bound_r - 2.5)
+		var p := Vector3(cos(a) * d, 0, sin(a) * d)
+		if p.distance_to(player.position) < 3.5:
+			continue
+		var ok := true
+		for o in nature.obstacles:
+			if Vector2(o.x, o.y).distance_to(Vector2(p.x, p.z)) < o.z + 1.0:
+				ok = false
+				break
+		if ok:
+			return p
+	return Vector3(rng.randf_range(-8, 8), 0, rng.randf_range(-8, 8))
+
+func _hunt_beetle() -> void:
+	var m := spawn_mob("beetle", 0.75, _hunt_free_spot())
+	m.tag = "beetle"
+	m.danger = false
+	m.max_hp = 45.0 + hunt.level * 3.0
+	m.hp = m.max_hp
+	m.speed = 2.8
+
+func _hunt_add_bug() -> void:
+	var need := func(k): return hunt.goal.has(k) and hunt.got[k] < hunt.goal[k]
+	var alive := func(k): return mobs.filter(func(m): return m.alive and m.tag == k).size()
+	var r := rng.randf()
+	var t := "cricket" if r < 0.55 else "fly" if r < 0.9 else "golden"
+	if need.call("golden") and alive.call("golden") < 1 and rng.randf() < 0.5:
+		t = "golden"
+	elif need.call("fly") and alive.call("fly") < 3 and rng.randf() < 0.4:
+		t = "fly"
+	var m := spawn_mob("fly" if t == "fly" else "hopper", 0.45, _hunt_free_spot())
+	m.tag = t
+	m.danger = false
+	m.max_hp = 1.0
+	m.hp = 1.0
+	m.hop = rng.randf_range(0.2, 1.5)
+	m.hop_k = 1.0
+	m.goal = m.position
+	if t == "golden":
+		m.set_tint(Color(1.0, 0.82, 0.25))
+
+func _hunt_eat(m: Mob) -> void:
+	m.alive = false
+	var pts: int = {"cricket": 10, "fly": 20, "golden": 50, "beetle": 40}.get(m.tag, 10)
+	hunt.score += pts
+	burst(m.position + Vector3(0, 0.3, 0), Color(1, 0.78, 0.23) if m.tag == "golden" else Color(0.72, 0.95, 0.3), 12, 0.6)
+	say(("Beetle beaten! +%d" if m.tag == "beetle" else "+%d") % pts, 0.6)
+	var t := m.tag
+	drop_mob(m)
+	player.act("eat")
+	if hunt.goal.has(t) and hunt.got[t] < hunt.goal[t]:
+		hunt.got[t] += 1
+		_hunt_render()
+		var all := true
+		for k in hunt.goal:
+			if hunt.got[k] < hunt.goal[k]:
+				all = false
+		if all:
+			get_tree().create_timer(0.4).timeout.connect(func(): if state == "play" and mode == "hunt": _hunt_next(false))
+	if t == "beetle":
+		get_tree().create_timer(5.0).timeout.connect(func():
+			if state == "play" and mode == "hunt":
+				var L: int = hunt.level
+				var want := maxi(0 if L < 4 else 1 if L < 7 else 2 if L < 10 else 3, 1 if hunt.goal.has("beetle") and hunt.got.beetle < hunt.goal.beetle else 0)
+				if mobs.filter(func(x): return x.tag == "beetle" and x.alive).size() < want:
+					_hunt_beetle())
+
+func _hunt_tick(dt: float) -> void:
+	hunt.time -= dt
+	if hunt.time <= 0.0:
+		_hunt_end()
+		return
+	var es := 0.4 if slowmo > 0.0 else 1.0
+	var P := player.position
+	var catch_r := psize * BODY * 0.3 + (0.9 if fx.has("dash") else 0.55)
+	while mobs.filter(func(m): return m.alive and m.tag != "beetle").size() < 18:
+		_hunt_add_bug()
+	for m in mobs.duplicate():
+		if not m.alive:
+			continue
+		var d: Vector3 = P - m.position
+		d.y = 0
+		var dist := d.length()
+		var seen: bool = cam.is_position_in_frustum(m.position)
+		m.set_anim(seen)
+		match m.tag:
+			"beetle":
+				m.stun -= dt
+				m.atk -= dt
+				var v := Vector3.ZERO
+				if m.stun <= 0.0:
+					if dist < 7.0 * (0.45 if art == "shadow_cloak" else 1.0) and not fx.has("camo") and not fx.has("burrow"):
+						v = d.normalized() * m.speed * es
+					else:
+						m.wander += dt * 0.6
+						v = Vector3(cos(m.wander), 0, sin(m.wander * 1.3)) * 1.1 * es
+				if m.knock.length_squared() > 0.01:
+					v += m.knock
+					m.knock *= pow(0.02, dt)
+				m.position += v * dt
+				var l := Vector2(m.position.x, m.position.z).length()
+				if l > bound_r - 1.0:
+					m.position.x *= (bound_r - 1.0) / l
+					m.position.z *= (bound_r - 1.0) / l
+				m.position.y = terrain.height(m.position.x, m.position.z)
+				m.face_towards(v, dt, 8.0)
+				if seen:
+					m.anim_tick(dt, v.length() > 0.2)
+				if dist < m.radius + psize * BODY * 0.3 and m.atk <= 0.0 and m.stun <= 0.0 and on_ground and inv <= 0.0 and not fx.has("armour") and not fx.has("dash") and not fx.has("burrow"):
+					m.atk = 1.2
+					hunt.score = maxi(0, hunt.score - 15)
+					inv = 1.0
+					leap_v = -d.normalized() * 5.0
+					get_tree().create_timer(0.25).timeout.connect(func(): leap_v = Vector3.ZERO)
+					m.act("attack")
+					player.act("hurt")
+					say("Beetle pinch! -15", 0.9)
+			"fly":
+				if m.position.distance_to(m.goal) < 0.5:
+					var a := rng.randf() * TAU
+					var r := rng.randf_range(1.0, bound_r - 1.0)
+					m.goal = Vector3(cos(a) * r, 0, sin(a) * r)
+					m.goal.y = terrain.height(m.goal.x, m.goal.z) + rng.randf_range(0.5, 1.3)
+				var v: Vector3 = (m.goal - m.position).normalized() * 2.2 * es
+				m.position += v * dt
+				m.face_towards(v, dt, 10.0)
+			_:
+				m.hop -= dt * es
+				if m.hop <= 0.0:
+					m.hop = rng.randf_range(0.9, 2.0)
+					var away := -d.normalized() if m.tag == "golden" else Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized()
+					m.hop_from = m.position
+					m.hop_to = m.position + away * rng.randf_range(1.5, 3.0)
+					var l := Vector2(m.hop_to.x, m.hop_to.z).length()
+					if l > bound_r - 1.0:
+						m.hop_to *= (bound_r - 1.0) / l
+					m.hop_k = 0.0
+					m.face_towards(away, 1.0, 100.0)
+					if m.has_clip("jump"):
+						m.act("jump")
+				if m.hop_k < 1.0:
+					m.hop_k = minf(1.0, m.hop_k + dt * 2.2 * es)
+					m.position = m.hop_from.lerp(m.hop_to, m.hop_k)
+					m.position.y = terrain.height(m.position.x, m.position.z) + sin(m.hop_k * PI) * 0.8
+				else:
+					m.position.y = terrain.height(m.position.x, m.position.z)
+				if seen:
+					m.anim_tick(dt, false)
+		if m.tag != "beetle":
+			if art == "bug_magnet" and dist < 4.5 * art_k:
+				m.position = m.position.lerp(P + Vector3(0, 0.4, 0), minf(1.0, dt * 4.0))
+			var near: Vector3 = m.position - P
+			near.y *= 0.6
+			if near.length() < catch_r + 0.25:
+				eat(m)
+	# birds: a shadow grows where you are standing, then the bird swoops
+	if hunt.level >= 3:
+		hunt.bird_t -= dt
+		if hunt.bird_t <= 0.0:
+			hunt.bird_t = maxf(3.5, rng.randf_range(6.0, 9.0) - hunt.level * 0.3)
+			_hunt_bird()
+			say("Bird! Watch the shadow!", 1.0)
+	var keep: Array = []
+	for b in hunt_birds:
+		b.t += dt * es
+		var k: float = b.t / 1.6
+		var sm: StandardMaterial3D = b.shadow.material_override
+		sm.albedo_color.a = minf(0.55, k * 0.55)
+		b.shadow.scale = Vector3.ONE * (0.6 + minf(k, 1.0) * 0.6) * 2.8
+		if k < 1.0:
+			b.node.position = (b.target + Vector3(-14, 9, 0)).lerp(b.target + Vector3(0, 0.6, 0), k)
+		else:
+			b.node.position += Vector3(14.0 * dt, 9.0 * dt * (k - 1.0) * 2.0, 0)
+			if not b.hit:
+				b.hit = true
+				if player.position.distance_to(b.target) < 1.6 and not fx.has("armour") and not fx.has("camo") and not fx.has("dash") and not fx.has("burrow") and player.position.y - terrain.height(P.x, P.z) < 1.2:
+					hunt.score = maxi(0, hunt.score - 20)
+					inv = 1.0
+					burst(player.position + Vector3(0, 0.8, 0), Color.WHITE, 20, 0.8)
+					player.act("hurt")
+					say("Caught by the bird! -20", 1.2)
+		var flap: float = sin(b.t * 14.0) * 0.5
+		b.node.get_child(1).rotation.x = flap
+		b.node.get_child(2).rotation.x = -flap
+		if k > 2.2:
+			b.node.queue_free()
+			b.shadow.queue_free()
+		else:
+			keep.append(b)
+	hunt_birds = keep
+
+func _hunt_bird() -> void:
+	var target := player.position
+	target.y = terrain.height(target.x, target.z)
+	var sh := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 0.5
+	disc.bottom_radius = 0.5
+	disc.height = 0.02
+	disc.radial_segments = 24
+	sh.mesh = disc
+	var sm := StandardMaterial3D.new()
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.albedo_color = Color(0, 0, 0, 0)
+	sh.material_override = sm
+	sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(sh)
+	sh.position = target + Vector3(0, 0.05, 0)
+	# a simple dark bird: body and two wings
+	var bd := Node3D.new()
+	var body := MeshInstance3D.new()
+	var bm := SphereMesh.new()
+	bm.radius = 0.5
+	bm.height = 0.7
+	body.mesh = bm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.25, 0.2, 0.18)
+	body.material_override = mat
+	body.scale = Vector3(1.6, 0.8, 0.9)
+	bd.add_child(body)
+	for side in [-1.0, 1.0]:
+		var pivot := Node3D.new()
+		pivot.position = Vector3(0, 0.1, 0.35 * side)
+		var w := MeshInstance3D.new()
+		var wm := BoxMesh.new()
+		wm.size = Vector3(0.9, 0.06, 1.6)
+		w.mesh = wm
+		w.material_override = mat
+		w.position = Vector3(0, 0, 0.8 * side)
+		pivot.add_child(w)
+		bd.add_child(pivot)
+	add_child(bd)
+	bd.position = target + Vector3(-14, 9, 0)
+	hunt_birds.append({"node": bd, "shadow": sh, "target": target, "t": 0.0, "hit": false})
+
+func _hunt_end() -> void:
+	if state != "play":
+		return
+	state = "dead"
+	lbl_goals.visible = false
+	var sc: int = hunt.score
+	var L: int = hunt.level
+	var nb := Save.set_best("hunt", sc)
+	var nl := Save.set_best("huntLevel", L)
+	if L >= 6:
+		Save.add_chest("rare")
+	elif L >= 3:
+		Save.add_chest("common")
+	var fresh := Save.record_stat("hunt", sc)
+	end_title.text = "New best level!" if nl and L > 1 else "Time's up!"
+	var lines: Array = ["Level %d  -  %d points" % [L, sc], "Best: Level %d, %d points" % [Save.best("huntLevel"), Save.best("hunt")]]
+	if L >= 6:
+		lines.append("You found a Rare chest!")
+	elif L >= 3:
+		lines.append("You found a Common chest!")
+	if fresh.size() > 0:
+		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
+	end_body.text = "\n".join(lines)
+	_show("end")
+
 # =====================================================================
 # Effects
 func ring(at: Vector3, col: Color, r: float) -> void:
@@ -1477,6 +2473,8 @@ func _panel(nm: String, w: float, h: float) -> VBoxContainer:
 func _show(nm: String) -> void:
 	for k in panels:
 		panels[k].visible = k == nm
+	if home_arrows:
+		home_arrows.visible = nm == "home"
 	if nm != "":
 		hud.visible = false
 
@@ -1563,6 +2561,15 @@ func _build_ui() -> void:
 			_show("pause"))
 	rbox.add_child(menu_btn)
 
+	lbl_goals = _label("", 20, Color(1, 1, 1))
+	lbl_goals.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_goals.offset_left = -300
+	lbl_goals.offset_right = -20
+	lbl_goals.offset_top = 110
+	lbl_goals.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_goals.visible = false
+	hud.add_child(lbl_goals)
+
 	lbl_stats = _label("", 13, Color(0.85, 1, 0.85))
 	lbl_stats.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	lbl_stats.offset_left = 16
@@ -1633,12 +2640,42 @@ func _build_ui() -> void:
 	bb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_bite = bb
 	hud.add_child(bb)
+	# three skill buttons above BITE and JUMP
+	for i in 3:
+		var sb := _button("", 15, [Color(0.75, 0.55, 1.0), Color(0.4, 0.9, 0.75), Color(1.0, 0.82, 0.35)][i])
+		sb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		sb.offset_left = -390 + i * 125
+		sb.offset_right = -280 + i * 125
+		sb.offset_top = -250
+		sb.offset_bottom = -170
+		sb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hud.add_child(sb)
+		skill_btns.append(sb)
 
 	_build_home()
 	_build_starter()
 	_build_worlds()
 	_build_creatures()
+	_build_lab()
+	_build_bag()
 	_build_pause()
+	# arrows under the podium to flick through your creatures
+	home_arrows = HBoxContainer.new()
+	home_arrows.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	home_arrows.offset_left = -560
+	home_arrows.offset_right = -120
+	home_arrows.offset_top = -110
+	home_arrows.offset_bottom = -30
+	home_arrows.alignment = BoxContainer.ALIGNMENT_CENTER
+	home_arrows.add_theme_constant_override("separation", 200)
+	home_arrows.visible = false
+	uroot.add_child(home_arrows)
+	var pa := _button("  <  ", 30, Color(0.95, 0.95, 0.9))
+	pa.pressed.connect(_cycle_creature.bind(-1))
+	home_arrows.add_child(pa)
+	var na := _button("  >  ", 30, Color(0.95, 0.95, 0.9))
+	na.pressed.connect(_cycle_creature.bind(1))
+	home_arrows.add_child(na)
 	_build_end()
 
 	# ---- cards ----
@@ -1692,11 +2729,25 @@ func _build_home() -> void:
 		_refresh_worlds()
 		_show("worlds"))
 	v.add_child(b1)
+	var bh := _button("Bug Hunt", 22, Color(1.0, 0.62, 0.3))
+	bh.pressed.connect(_go.bind({"mode": "hunt"}))
+	v.add_child(bh)
 	var b2 := _button("Creatures", 24, Color(0.45, 0.75, 1.0))
 	b2.pressed.connect(func():
 		_refresh_creatures()
 		_show("creatures"))
 	v.add_child(b2)
+	var lrow := HBoxContainer.new()
+	lrow.add_theme_constant_override("separation", 10)
+	v.add_child(lrow)
+	var bl := _button("Lab", 22, Color(0.75, 0.55, 1.0))
+	bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bl.pressed.connect(_open_lab)
+	lrow.add_child(bl)
+	var bg := _button("Bag", 22, Color(1.0, 0.82, 0.35))
+	bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bg.pressed.connect(_open_bag)
+	lrow.add_child(bg)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	v.add_child(row)
@@ -1712,11 +2763,30 @@ func _build_home() -> void:
 		bs.text = "Hide stats" if show_stats else "Show stats"
 		_save_settings())
 	row.add_child(bs)
-	var bt := _button("Test tools: off", 14, Color(0.7, 0.7, 0.7))
+	var bt := _button("Test tools: on (everything unlocked, skip levels)" if test_tools else "Test tools: off", 14, Color(0.7, 0.7, 0.7))
 	bt.pressed.connect(func():
 		test_tools = not test_tools
-		bt.text = "Test tools: on (skip levels, all worlds open)" if test_tools else "Test tools: off")
+		Save.test_all = test_tools
+		bt.text = "Test tools: on (everything unlocked, skip levels)" if test_tools else "Test tools: off")
 	v.add_child(bt)
+
+func _place_on_podium() -> void:
+	var f := player.footprint()
+	var gy := terrain.height(0, 0)
+	podium.position = Vector3(0, gy, 0)
+	podium.scale = Vector3(f * 0.62, f * 0.62, f * 0.62)
+	podium.visible = true
+	player.position = Vector3(0, gy + 0.45 * f * 0.62, 0)
+
+## Home screen arrows: step through the creatures you have.
+func _cycle_creature(step: int) -> void:
+	var open: Array = Data.ORDER.filter(func(sp): return Save.is_unlocked(sp))
+	var i := open.find(player.species)
+	var sp: String = open[(i + step + open.size()) % open.size()]
+	Save.set_active(sp, "")
+	_make_player()
+	lbl_name.text = Data.SPECIES[sp].name
+	_show_home()
 
 func _show_home() -> void:
 	state = "menu"
@@ -1726,8 +2796,8 @@ func _show_home() -> void:
 	orbs.clear()
 	orb_mm.visible_instance_count = 0
 	psize = 0.6
-	player.position = Vector3(0, terrain.height(0, 0), 0)
 	player.set_game_size(psize)
+	_place_on_podium()
 	player.dead = false
 	player.play("idle")
 	var S: Dictionary = Data.SPECIES[player.species]
@@ -1939,6 +3009,224 @@ func _skin_goal(sk: String) -> String:
 		"mantisStage": return "beat the Angry Mantis King"
 	return ""
 
+
+# ---- Lab: pick 3 skills and an artifact for the current creature
+func _build_lab() -> void:
+	var v := _panel("lab", 1180, 680)
+	var t := _label("Lab", 30, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var st := _label("Skills (pick 3)", 20, Color(0.8, 0.95, 1.0))
+	v.add_child(st)
+	lab_skills = GridContainer.new()
+	lab_skills.columns = 5
+	lab_skills.add_theme_constant_override("h_separation", 8)
+	lab_skills.add_theme_constant_override("v_separation", 8)
+	v.add_child(lab_skills)
+	var at := _label("Artifact (one at a time)", 20, Color(0.8, 0.95, 1.0))
+	v.add_child(at)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(1140, 96)
+	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	lab_arts = GridContainer.new()
+	lab_arts.columns = 20
+	lab_arts.add_theme_constant_override("h_separation", 8)
+	sc.add_child(lab_arts)
+	lab_info = _label("", 16, Color(0.9, 1, 0.9))
+	lab_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lab_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab_info.custom_minimum_size = Vector2(1100, 48)
+	v.add_child(lab_info)
+	var done := _button("Save and close", 22)
+	done.pressed.connect(func():
+		Save.set_loadout(player.species, lab_pick, lab_art)
+		_show_home())
+	v.add_child(done)
+
+func _open_lab() -> void:
+	var L := Save.loadout(player.species)
+	lab_pick = L.skills.duplicate()
+	lab_art = L.artifact
+	_refresh_lab()
+	_show("lab")
+
+func _refresh_lab() -> void:
+	(panels.lab.get_child(0).get_child(0) as Label).text = "Lab: %s" % Data.SPECIES[player.species].name
+	for c in lab_skills.get_children():
+		c.queue_free()
+	for k in Data.SKILLS:
+		var S: Dictionary = Data.SKILLS[k]
+		var ok := Save.skill_unlocked(k)
+		var on: bool = k in lab_pick
+		var b := _button(S.name if ok else "%s (locked)" % S.name, 15, Color(1, 0.84, 0.28) if on else Color(0.75, 0.82, 0.95) if ok else Color(0.45, 0.45, 0.45))
+		b.custom_minimum_size = Vector2(216, 44)
+		b.pressed.connect(_lab_skill.bind(k))
+		lab_skills.add_child(b)
+	for c in lab_arts.get_children():
+		c.queue_free()
+	var none := _button("None", 15, Color(1, 0.84, 0.28) if lab_art == "" else Color(0.75, 0.82, 0.95))
+	none.custom_minimum_size = Vector2(84, 84)
+	none.pressed.connect(_lab_artifact.bind(""))
+	lab_arts.add_child(none)
+	for k in Data.ART_ORDER:
+		if not Save.owns(k):
+			continue
+		var b := _art_button(k, k == lab_art)
+		b.pressed.connect(_lab_artifact.bind(k))
+		lab_arts.add_child(b)
+	var parts: Array = []
+	for k in lab_pick:
+		parts.append(Data.SKILLS[k].name)
+	lab_info.text = "Skills: %s%s" % [", ".join(parts) if parts.size() > 0 else "none", "\nArtifact: %s (Level %d): %s" % [Data.ARTIFACTS[lab_art].name, Save.art_level(lab_art), Data.art_desc(lab_art, Save.art_level(lab_art), Save.mantis_stage())] if lab_art != "" else "\nNo artifact yet: find chests in Open World and open them in your Bag."]
+
+func _lab_skill(k: String) -> void:
+	if not Save.skill_unlocked(k):
+		lab_info.text = "%s: %s\nUnlock: %s" % [Data.SKILLS[k].name, Data.SKILLS[k].desc, Data.goal_line(Data.SKILL_GOALS[k])]
+		return
+	if k in lab_pick:
+		lab_pick.erase(k)
+	elif lab_pick.size() < 3:
+		lab_pick.append(k)
+	else:
+		lab_pick.pop_front()
+		lab_pick.append(k)
+	_refresh_lab()
+	lab_info.text = "%s: %s\n%s" % [Data.SKILLS[k].name, Data.SKILLS[k].desc, lab_info.text.split("\n")[0]]
+
+func _lab_artifact(k: String) -> void:
+	lab_art = k
+	_refresh_lab()
+
+func _art_button(k: String, on: bool) -> Button:
+	var A: Dictionary = Data.ARTIFACTS[k]
+	var b := Button.new()
+	var p := "res://assets/icons/art_%s.webp" % k
+	b.icon = load(p) if ResourceLoader.exists(p) else null
+	b.expand_icon = true
+	b.custom_minimum_size = Vector2(84, 84)
+	b.tooltip_text = A.name
+	var col: Color = Data.RARITY[A.rarity].color
+	b.add_theme_stylebox_override("normal", _box(Color(0.1, 0.14, 0.12, 0.95), col if on else col.darkened(0.5), 4 if on else 2, 16))
+	b.add_theme_stylebox_override("hover", _box(Color(0.16, 0.22, 0.18, 0.95), col, 4, 16))
+	b.add_theme_stylebox_override("pressed", _box(Color(0.2, 0.28, 0.2, 0.95), col, 4, 16))
+	b.focus_mode = Control.FOCUS_NONE
+	return b
+
+# ---- Bag: chests to open, artifacts to level up with dust
+func _build_bag() -> void:
+	var v := _panel("bag", 1180, 680)
+	var t := _label("Bag", 30, Color(1, 0.84, 0.28))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	lbl_dust = _label("", 20, Color(0.85, 0.75, 1.0))
+	lbl_dust.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(lbl_dust)
+	var sc1 := ScrollContainer.new()
+	sc1.custom_minimum_size = Vector2(1140, 64)
+	sc1.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc1)
+	bag_chests = HBoxContainer.new()
+	bag_chests.add_theme_constant_override("separation", 8)
+	sc1.add_child(bag_chests)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(1140, 330)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	bag_grid = GridContainer.new()
+	bag_grid.columns = 2
+	bag_grid.add_theme_constant_override("h_separation", 10)
+	bag_grid.add_theme_constant_override("v_separation", 8)
+	sc.add_child(bag_grid)
+	bag_info = _label("", 17, Color(1, 0.95, 0.75))
+	bag_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bag_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bag_info.custom_minimum_size = Vector2(1100, 30)
+	v.add_child(bag_info)
+	var done := _button("Close", 20, Color(0.85, 0.85, 0.8))
+	done.pressed.connect(_show_home)
+	v.add_child(done)
+
+func _open_bag() -> void:
+	bag_info.text = "Find chests in Open World, then open them here. Spare copies level your artifacts up."
+	_refresh_bag()
+	_show("bag")
+
+func _refresh_bag() -> void:
+	lbl_dust.text = "Dust: %d" % Save.dust()
+	for c in bag_chests.get_children():
+		c.queue_free()
+	var ch: Array = Save.chests()
+	if ch.is_empty():
+		var n := _label("No chests yet.", 17, Color(0.8, 0.85, 0.8))
+		bag_chests.add_child(n)
+	for i in ch.size():
+		var r: String = ch[i]
+		var b := _button("Open %s chest" % Data.RARITY[r].name, 16, Data.RARITY[r].color)
+		b.pressed.connect(_open_chest.bind(i))
+		bag_chests.add_child(b)
+	for c in bag_grid.get_children():
+		c.queue_free()
+	for k in Data.ART_ORDER:
+		var A: Dictionary = Data.ARTIFACTS[k]
+		var lv := Save.art_level(k)
+		var row := HBoxContainer.new()
+		row.custom_minimum_size = Vector2(560, 88)
+		row.add_theme_constant_override("separation", 8)
+		bag_grid.add_child(row)
+		var ib := _art_button(k, lv > 0)
+		if lv == 0:
+			ib.modulate = Color(0.45, 0.45, 0.45)
+		row.add_child(ib)
+		var info := _label("", 14)
+		info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var nx := Save.art_next(k)
+		var how: String = A.goal[2] if A.has("goal") else ("Found in legendary chests" if A.rarity == "legendary" else "Found in chests")
+		if lv > 0:
+			info.text = "%s  (%s, Level %d/%d%s)\n%s" % [A.name, Data.RARITY[A.rarity].name, lv, Save.art_max(k), "  %d/%d copies" % [nx[0], nx[1]] if nx.size() > 0 else "", Data.art_desc(k, lv, Save.mantis_stage())]
+		else:
+			info.text = "%s  (%s)\n%s" % [A.name, Data.RARITY[A.rarity].name, how]
+		row.add_child(info)
+		if lv > 0 and nx.size() > 0:
+			var cost := Save.copy_cost(k)
+			var bb := _button("+1 copy\n%d dust" % cost, 13, Color(0.85, 0.75, 1.0))
+			bb.disabled = Save.dust() < cost
+			bb.pressed.connect(_buy_copy.bind(k))
+			row.add_child(bb)
+		elif lv == 0 and not A.has("goal") and A.rarity != "mythic":
+			var cost: int = Data.RARITY[A.rarity].cost
+			var bb := _button("Buy\n%d dust" % cost, 13, Color(0.85, 0.75, 1.0))
+			bb.disabled = Save.dust() < cost
+			bb.pressed.connect(_buy_art.bind(k))
+			row.add_child(bb)
+
+func _open_chest(i: int) -> void:
+	var r := Save.open_chest(i)
+	if r.is_empty():
+		return
+	var A: Dictionary = Data.ARTIFACTS[r.key]
+	if not r.dup:
+		bag_info.text = "NEW: %s (%s)! %s" % [A.name, Data.RARITY[A.rarity].name, Data.art_desc(r.key, 1)]
+	elif r.dust > 0:
+		bag_info.text = "%s again: it's already maxed, so you get %d dust." % [A.name, r.dust]
+	elif r.up:
+		bag_info.text = "%s again: it reached Level %d!" % [A.name, r.level]
+	else:
+		bag_info.text = "%s again: +1 copy towards the next level." % A.name
+	_refresh_bag()
+
+func _buy_copy(k: String) -> void:
+	var r := Save.buy_copy(k)
+	if r.size() > 0:
+		bag_info.text = "%s: %s" % [Data.ARTIFACTS[k].name, "Level %d!" % r.level if r.up else "+1 copy"]
+	_refresh_bag()
+
+func _buy_art(k: String) -> void:
+	if Save.buy_artifact(k):
+		bag_info.text = "You got %s!" % Data.ARTIFACTS[k].name
+	_refresh_bag()
+
 # ---- pause
 func _build_pause() -> void:
 	var v := _panel("pause", 460, 330)
@@ -1959,6 +3247,8 @@ func _build_pause() -> void:
 	v.add_child(b3)
 
 func _replay(from_level: int) -> Dictionary:
+	if mode == "hunt":
+		return {"mode": "hunt"}
 	return {"mode": "throne" if W.get("main", false) else "world", "world": W.key, "stage": W.get("stage", 1), "start_level": from_level}
 
 # ---- results
@@ -2013,14 +3303,33 @@ func _end(win: bool) -> void:
 			lines.append("Loki joins your team!")
 		elif r.joined != "":
 			lines.append("%s joins your team!" % Data.SPECIES[r.joined].name)
+		if not r.first and Data.BOSS_ART.has(W.key):
+			var bc := Save.boss_copy(Data.BOSS_ART[W.key])
+			if bc.size() > 0:
+				var an: String = Data.ARTIFACTS[Data.BOSS_ART[W.key]].name
+				lines.append("%s: %s" % [an, "Level %d!" % bc.level if bc.up else ("+%d dust" % bc.dust if bc.dust > 0 else "+1 copy")])
 	else:
 		end_title.text = "Oh no!"
+	if win:
+		Save.record_stat("wins", 0)
+		for k in Save.check_art_goals():
+			lines.append("New artifact: %s!" % Data.ARTIFACTS[k].name)
+	if found.size() > 0:
+		lines.append("Chests found: %s (open them in your Bag)" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
 	lines.append("Level %d  -  ate %d bugs  -  %s played" % [lvl + 1, eaten, mins])
 	end_body.text = "\n".join(lines)
 	_show("end")
 
 func _hud() -> void:
 	bar_hp.value = hp / max_hp * 100.0
+	if mode == "hunt":
+		lbl_level.text = "Level %d" % hunt.level
+		lbl_sub.text = "%d points  -  %ds left" % [hunt.score, ceili(hunt.time)]
+		lbl_sub.add_theme_color_override("font_color", Color(1, 0.45, 0.4) if hunt.time < 10.0 else Color(0.85, 0.95, 0.85))
+		bar_xp.visible = false
+		lbl_lives.visible = false
+		bar_hp.visible = false
+		return
 	lbl_level.text = "Level %d" % (lvl + 1)
 	var lo := LEVELS[lvl] if lvl > 0 else 0.6
 	var hi := LEVELS[mini(lvl + 1, MAXLVL - 1)]
@@ -2095,6 +3404,10 @@ func _input(e: InputEvent) -> void:
 			btn_bite.modulate = Color(1.3, 1.3, 1.3)
 			get_tree().create_timer(0.12).timeout.connect(func(): btn_bite.modulate = Color.WHITE)
 			return
+		for i in skill_btns.size():
+			if e.pressed and skill_btns[i].visible and skill_btns[i].get_global_rect().grow(8).has_point(e.position):
+				use_skill(i)
+				return
 		if e.pressed and joy_index == -1 and e.position.x < vw.x * 0.5 and e.position.y > 120:
 			joy_index = e.index
 			joy_origin = e.position
@@ -2116,6 +3429,8 @@ func _input(e: InputEvent) -> void:
 	elif e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_SPACE:
 			want_jump = true
+		elif e.keycode >= KEY_1 and e.keycode <= KEY_3:
+			use_skill(e.keycode - KEY_1)
 		elif e.keycode == KEY_F or e.keycode == KEY_J:
 			want_bite = true
 
@@ -2133,6 +3448,24 @@ func _autotest() -> void:
 		print("shot ", nm, " fps=", Engine.get_frames_per_second(), " mobs=", mobs.size(), " lvl=", lvl + 1, " draws=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME), " ktris=", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000)
 	show_stats = true
 	lbl_stats.visible = true
+	if mode == "hunt":
+		Save.test_all = true
+		Save.set_loadout(player.species, ["tongue", "pounce", "groundpound"], "")
+		start_game(1)
+		await get_tree().create_timer(3.0).timeout
+		await shot.call("hunt1")
+		_hunt_next(false)
+		_hunt_next(false)
+		_hunt_next(false)
+		hunt.bird_t = 0.0
+		use_skill(0)
+		await get_tree().create_timer(1.0).timeout
+		await shot.call("hunt2")
+		hunt.time = 0.01
+		await get_tree().create_timer(0.5).timeout
+		await shot.call("hunt3")
+		get_tree().quit()
+		return
 	if not Save.has_starter():
 		Save.set_starter("toonCobra")
 		_make_player()
@@ -2148,9 +3481,37 @@ func _autotest() -> void:
 	_show("worlds")
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("worlds")
+	Save.test_all = true
+	Save.p.art.own["sun_stone"] = 1
+	Save.p.art.own["lucky_clover"] = 7
+	Save.add_chest("rare")
+	Save.add_chest("epic")
+	Save.set_loadout(player.species, ["fire", "sandtornado", "groundpound"], "sun_stone")
+	_show_home()
+	await get_tree().create_timer(1.0).timeout
+	await shot.call("home2")
+	_open_lab()
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("lab")
+	_open_bag()
+	_open_chest(0)
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("bag")
 	start_game(1)
 	await get_tree().create_timer(3.0).timeout
 	await shot.call("play1")
+	start_game(20)
+	await get_tree().create_timer(2.0).timeout
+	use_skill(1)
+	await get_tree().create_timer(0.4).timeout
+	use_skill(0)
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("skills")
+	use_skill(2)
+	await get_tree().create_timer(1.2).timeout
+	chest_t = 0.0
+	await get_tree().create_timer(0.5).timeout
+	await shot.call("skills2")
 	start_game(45)
 	swarm_t = 0.0
 	await get_tree().create_timer(5.0).timeout
