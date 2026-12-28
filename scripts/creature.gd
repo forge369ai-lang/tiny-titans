@@ -3,7 +3,10 @@
 class_name Creature
 extends Actor
 
-const LEN_K := 0.55   # creature footprint per (size x BODY) at species scale 1.0 (tuned so the cast lines up with Pip)
+# Every creature covers the same ground for the same game size: footprint = size x BODY (like the web game).
+# "fp" in the species data nudges one creature if it looks off.
+func _k() -> float:
+	return S.get("fp", 1.0)
 
 var species := "toonCobra"
 var skin := ""
@@ -45,7 +48,7 @@ func build(sp: String, sk: String = "") -> void:
 		raw = bb.size.y * 1.5
 	elif fit == "forward":
 		raw = bb.size.z
-	base_len = maxf(raw, 0.001) / (S.scale * LEN_K)
+	base_len = maxf(raw, 0.001) / _k()
 	foot = bb.position.y
 	model.position = Vector3(-(bb.position.x + bb.size.x * 0.5), -foot, -(bb.position.z + bb.size.z * 0.5))
 	_find_faces()
@@ -63,10 +66,10 @@ func clip(role: String) -> String:
 
 ## How long the creature looks on the ground, in metres.
 func footprint() -> float:
-	return size * S.get("scale", 1.0) * LEN_K
+	return size * _k()
 
 func set_footprint(m: float) -> void:
-	set_size(m / (S.get("scale", 1.0) * LEN_K))
+	set_size(m / _k())
 
 ## Footprint length in metres for a game size (same rule for every creature).
 func set_game_size(s: float) -> void:

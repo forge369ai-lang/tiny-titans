@@ -97,7 +97,9 @@ func scatter(terrain: Terrain, rng: RandomNumberGenerator, dir := "res://assets/
 		var x := cos(a) * r
 		var z := sin(a) * r
 		var s: float = rng.randf_range(e[1], e[2]) / ref
-		edge_x.append([e[0], Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, terrain.height(x, z) - 0.05 * s * bb.size.y, z))])
+		var gy := terrain.height(x, z)
+		edge_x.append([e[0], Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, gy - 0.05 * s * bb.size.y, z))])
+		canopies.append(Vector4(x, z, maxf(bb.size.x, bb.size.z) * s * 0.5, gy + bb.size.y * s))
 	var by_name := {}
 	for it in edge_x:
 		if not by_name.has(it[0]):

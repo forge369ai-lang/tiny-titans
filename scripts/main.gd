@@ -581,6 +581,11 @@ func _update_camera(dt: float) -> void:
 		cam.far = 300.0
 		return
 	target = _keep_out_of_trees(focus, target)
+	var tl := Vector2(target.x, target.z).length()
+	if tl > WORLD_R + 20.0:
+		var k := (WORLD_R + 20.0) / tl
+		target.x *= k
+		target.z *= k
 	var gmin := terrain.height(target.x, target.z) + 1.0
 	target.y = maxf(target.y, gmin)
 	cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
@@ -597,11 +602,12 @@ func _keep_out_of_trees(focus: Vector3, target: Vector3) -> Vector3:
 	for c in nature.canopies:
 		var dx: float = target.x - c.x
 		var dz: float = target.z - c.y
-		if dx * dx + dz * dz > (c.z + 2.0) * (c.z + 2.0) * 4.0:
+		var reach: float = span.length() + c.z
+		if dx * dx + dz * dz > reach * reach:
 			continue
 		# walk along the line from the creature to the camera and stop before the first canopy
-		for k in range(10, 0, -1):
-			var f := k / 10.0
+		for k in range(16, 0, -1):
+			var f := k / 16.0
 			if f >= t:
 				continue
 			var p := focus + span * f
@@ -2028,7 +2034,7 @@ func apply_quality() -> void:
 	var vp := get_viewport()
 	var q := q_level
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = [0.85, 0.72, 0.6][q]
+	vp.scaling_3d_scale = [0.85, 0.67, 0.58][q]
 	vp.msaa_3d = Viewport.MSAA_DISABLED
 	# real shadows only on High: they were the biggest cost on phones
 	sun.shadow_enabled = q == 0
