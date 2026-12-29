@@ -37,11 +37,40 @@ func reset() -> void:
 	set_anim(true)
 	play("idle")
 
+static var _flash_mat: StandardMaterial3D = null
+
+## A white flash and a little squash when something gets hit.
+func flash_hit() -> void:
+	if _flash_mat == null:
+		_flash_mat = StandardMaterial3D.new()
+		_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_flash_mat.albedo_color = Color(1, 1, 1, 0.75)
+		_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_flash_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	var ms: Array = []
+	_meshes(model, ms)
+	for mi in ms:
+		mi.material_overlay = _flash_mat
+	if model:
+		var base_s := model.scale
+		if not has_meta("ms0"):
+			set_meta("ms0", base_s)
+		var s0: Vector3 = get_meta("ms0")
+		model.scale = s0 * Vector3(1.12, 0.86, 1.12)
+		var tw := create_tween()
+		tw.tween_property(model, "scale", s0, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	get_tree().create_timer(0.08, true, false, true).timeout.connect(func():
+		if is_instance_valid(self):
+			for mi in ms:
+				if is_instance_valid(mi):
+					mi.material_overlay = null)
+
 func hit(dmg: float) -> bool:
 	if not alive:
 		return false
 	hp -= dmg
 	flash = 0.15
+	flash_hit()
 	if hp <= 0.0:
 		alive = false
 		return true

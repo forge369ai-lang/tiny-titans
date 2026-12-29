@@ -122,6 +122,15 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var preview_sp := ""
+var crit_head: Label
+var crit_count: Label
+var crit_bar: ProgressBar
+var hurt_fx: TextureRect
+var lowhp_fx: TextureRect
+var lvl_pop: Label
+var lunge := 0.0
+var settings_shake := true
 var chest_busy := false
 var auto_hit := false
 var trophy_sv: SubViewport
@@ -394,6 +403,37 @@ func _build_world() -> void:
 		nature.scatter_arena(terrain, r2, 28.0)
 	elif mode == "battle":
 		nature.scatter_arena(terrain, r2, 9.5, "res://assets/nature/forest/", false)
+		# the arena: a gold ring on the ground, and a lime and a red circle under the two fighters' starting spots
+		var gm := StandardMaterial3D.new()
+		gm.albedo_color = Color("ffcf3f")
+		gm.emission_enabled = true
+		gm.emission = Color("ffb52e") * 0.5
+		var tor := TorusMesh.new()
+		tor.inner_radius = 8.6
+		tor.outer_radius = 8.9
+		tor.rings = 64
+		tor.ring_segments = 6
+		tor.material = gm
+		var ar := MeshInstance3D.new()
+		ar.mesh = tor
+		ar.position.y = terrain.height(0, 0) + 0.04
+		ar.scale.y = 0.3
+		add_child(ar)
+		for i in 2:
+			var dm := StandardMaterial3D.new()
+			dm.albedo_color = Color(0.56, 0.88, 0.29, 0.35) if i == 0 else Color(1, 0.35, 0.3, 0.35)
+			dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 1.4
+			cyl.bottom_radius = 1.4
+			cyl.height = 0.02
+			cyl.material = dm
+			var dmi := MeshInstance3D.new()
+			dmi.mesh = cyl
+			var zz := 4.0 if i == 0 else -4.0
+			dmi.position = Vector3(0, terrain.height(0, zz) + 0.03, zz)
+			add_child(dmi)
 	elif pack_key == "forest":
 		nature.scatter(terrain, r2)
 		nature.scatter_near(terrain, r2, "res://assets/nature/forest/", "forest")
@@ -535,9 +575,23 @@ func _make_player() -> void:
 		player.queue_free()
 	player = Creature.new()
 	add_child(player)
-	player.build(Save.active_species(), Save.active_skin())
-	var LO := Save.loadout(player.species)
-	player.apply_colors(LO.colors, LO)
+	if preview_sp != "":
+		# a creature you haven't unlocked yet: shown as a dark mystery shape
+		player.build(preview_sp, "")
+		var dm := StandardMaterial3D.new()
+		dm.albedo_color = Color(0.06, 0.08, 0.14)
+		dm.roughness = 0.4
+		dm.rim_enabled = true
+		dm.rim = 0.8
+		dm.rim_tint = 0.2
+		var ms: Array = []
+		player._meshes(player.model, ms)
+		for mi in ms:
+			mi.material_override = dm
+	else:
+		player.build(Save.active_species(), Save.active_skin())
+		var LO := Save.loadout(player.species)
+		player.apply_colors(LO.colors, LO)
 	player.position = at
 	player.heading = yaw
 	player.rotation.y = yaw
@@ -687,7 +741,15 @@ func grow(gain: float) -> void:
 	apply_size()
 	if lvl > before:
 		ring(player.position, Color(1, 0.85, 0.3), psize * 2.5)
+		ring(player.position, Color(1, 1, 1), psize * 1.4)
+		burst(player.position + Vector3(0, psize * 0.6, 0), Color(1, 0.85, 0.3), 24, psize * 0.8)
 		Sfx.play("levelup", -4.0, 0.0)
+		var t_old: String = TITLES[mini(11, before * 12 / MAXLVL)]
+		var t_new: String = TITLES[mini(11, lvl * 12 / MAXLVL)]
+		if not titan() or t_new != t_old:
+			_level_pop(lvl + 1, t_new if t_new != t_old else "")
+		if t_new != t_old:
+			shake(0.3)
 		var fresh := Save.record_stat("world", lvl + 1)
 		if fresh.size() > 0:
 			var names: Array = []
@@ -700,13 +762,13 @@ func grow(gain: float) -> void:
 			say("You are a TITAN! Here comes the boss...", 3.0)
 			get_tree().create_timer(3.0).timeout.connect(start_boss)
 		elif not titan():
-			say("Level %d!" % (lvl + 1), 1.2)
 			player.act("happy")
 
 # =====================================================================
 func _process(dt: float) -> void:
 	dt = minf(dt, 0.05)
 	_hall_tick(dt)
+	_feel_tick(dt)
 	if grass and player:
 		var gs := psize if state != "menu" else player.footprint() / 1.9
 		var gr := minf(70.0, 15.0 + gs * 3.0)
@@ -715,6 +777,8 @@ func _process(dt: float) -> void:
 		elif mode == "battle":
 			gr = 17.0
 		var gsc := minf(3.2 if mode == "world" else 1.3, 0.85 + gs * 0.14)
+		if mode == "battle":
+			gsc = 0.8
 		grass.follow(player.position, gr, gsc, (2.2 if state == "menu" else 1.2) * gsc)
 		if life:
 			life.follow(player.position, gs, time_played if state != "menu" else Time.get_ticks_msec() * 0.001)
@@ -810,6 +874,12 @@ func _tick_play(dt: float) -> void:
 		on_ground = true
 		jumps = 0
 		leap_v = Vector3.ZERO
+	if lunge > 0.0:
+		lunge -= dt
+		var lp := player.position + player.facing * s * BODY * 1.6 * dt
+		if Vector2(lp.x, lp.z).length() < bound_r:
+			player.position.x = lp.x
+			player.position.z = lp.z
 	player.anim_tick(dt, moving)
 	_skills_tick(dt)
 	if player.blob.visible:
@@ -822,6 +892,7 @@ func _tick_play(dt: float) -> void:
 		player.act("attack")
 		Sfx.play("bite")
 		var reach := s * BODY * 0.6
+		var landed := false
 		for m in mobs.duplicate():
 			if not m.alive:
 				continue
@@ -829,6 +900,15 @@ func _tick_play(dt: float) -> void:
 			d.y = 0
 			if d.length() < reach + m.radius and (d.length() < m.radius or d.normalized().dot(player.facing) > 0.3):
 				_bite_hit(m)
+				landed = true
+				if m == boss or m.size > s * 0.9:
+					shake(0.25)
+					hit_stop(0.045)
+		# a quick lunge forward, and a snap ring where your jaws are
+		lunge = 0.14
+		if landed:
+			var jaw := player.position + player.facing * s * BODY * 0.45 + Vector3(0, s * 0.35, 0)
+			burst(jaw, Color(1, 0.95, 0.8), 6, s * 0.3)
 	hp = minf(max_hp, hp + dt * max_hp * (0.012 + (0.012 * art_k if art == "jungle_vine" else 0.0)))
 	for i in 3:
 		skill_cd[i] = maxf(0.0, skill_cd[i] - dt)
@@ -932,7 +1012,7 @@ func _update_camera(dt: float) -> void:
 	if mode == "battle" and opp and state != "menu":
 		var mid := player.position.lerp(opp.position, 0.5)
 		var sep := player.position.distance_to(opp.position)
-		var want := mid + Vector3(sin(cam_yaw), 0, cos(cam_yaw)) * -(7.0 + sep * 0.55) + Vector3(0, 4.5 + sep * 0.25, 0)
+		var want := mid + Vector3(sin(cam_yaw), 0, cos(cam_yaw)) * -(4.6 + sep * 0.5) + Vector3(0, 2.6 + sep * 0.18, 0)
 		var wl := Vector2(want.x, want.z).length()
 		if wl > bound_r + 5.0:
 			want.x *= (bound_r + 5.0) / wl
@@ -1211,6 +1291,14 @@ func drop_mob(m: Mob) -> void:
 func hit_mob(m: Mob, dmg: float) -> void:
 	if not m.alive:
 		return
+	# numbers: big gold for your own hits on big things, small for automatic powers
+	var top := m.position + Vector3(0, m.size * (0.5 if m.is_boss else 0.7), 0)
+	if not auto_hit or randf() < 0.35:
+		var crit := not auto_hit and dmg > dmg_base() * 1.8
+		var shown := dmg * (0.4 if auto_hit and m == boss else 1.0) * (2.0 if m == boss and boss and boss.dizzy > 0.0 else 1.0)
+		if m == opp:
+			shown = dmg / pow(psize, 1.25)
+		pop_num(top, _fmt(shown), Color("ffd447") if crit else (Color("ff8a5a") if (m.is_boss or m == opp) else Color.WHITE), crit or m.is_boss)
 	if m == opp:
 		_bat_hurt_opp(dmg)
 		return
@@ -1307,6 +1395,11 @@ func hurt_player(frac: float) -> void:
 	Sfx.play("hurt", -3.0)
 	inv = 0.35
 	player.act("hurt")
+	shake(0.2 + frac * 2.5)
+	if hurt_fx:
+		hurt_fx.modulate.a = 1.0
+		var tw := create_tween()
+		tw.tween_property(hurt_fx, "modulate:a", 0.0, 0.5)
 
 ## Out of health: lose a life and come back, or the run ends.
 func _die() -> void:
@@ -1691,6 +1784,7 @@ func _powers_inner(dt: float) -> void:
 func start_boss() -> void:
 	if boss or state != "play":
 		return
+	shake(0.6)
 	for m in mobs.duplicate():
 		drop_mob(m)
 	orbs.clear()
@@ -1845,6 +1939,7 @@ func _boss_bark(m: Mob) -> void:
 	if boss != m or boss_dead or state != "play":
 		return
 	ring(m.position, Color(1, 0.94, 0.63), boss_len * 1.5)
+	shake(0.35)
 	var dd: Vector3 = player.position - m.position
 	dd.y = 0
 	if dd.length() < boss_len * 1.5 and on_ground:
@@ -1966,9 +2061,16 @@ func _boss_hurt(dmg: float) -> void:
 		dmg *= 2.0
 	boss.hp -= dmg
 	boss.flash = 0.15
+	if not auto_hit:
+		boss.flash_hit()
 	if boss.hp <= 0.0 and boss.alive and not boss_dead:
 		boss.alive = false
 		boss_dead = true
+		# the knockout: slow motion, a white flash and a big shake
+		shake(1.0)
+		_flash_screen(Color(1, 1, 1, 0.8), 0.6)
+		Engine.time_scale = 0.25
+		get_tree().create_timer(1.3, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
 		boss.act("death")
 		(boss_warn.material_override as StandardMaterial3D).albedo_color.a = 0.0
 		say("You beat %s!" % W.boss_name.to_upper(), 3.0)
@@ -2147,6 +2249,7 @@ func _set_ghost(on: bool) -> void:
 		mi.transparency = 0.75 if on else 0.0
 
 func _land_slam() -> void:
+	shake(0.45)
 	var u := psize
 	var P := player.position
 	var kind := slam
@@ -2609,6 +2712,10 @@ func _hunt_goal_text() -> String:
 
 func _hunt_next(first: bool) -> void:
 	hunt.level += 1
+	if not first:
+		_level_pop(hunt.level, "")
+		Sfx.play("levelup", -4.0, 0.0)
+		burst(player.position + Vector3(0, 0.5, 0), Color(1, 0.85, 0.3), 20, 0.8)
 	var L: int = hunt.level
 	hunt.goal = _hunt_goals(L)
 	hunt.got = {}
@@ -2691,7 +2798,10 @@ func _hunt_eat(m: Mob) -> void:
 	var pts: int = {"cricket": 10, "fly": 20, "golden": 50, "beetle": 40}.get(m.tag, 10)
 	hunt.score += pts
 	burst(m.position + Vector3(0, 0.3, 0), Color(1, 0.78, 0.23) if m.tag == "golden" else Color(0.72, 0.95, 0.3), 12, 0.6)
-	say(("Beetle beaten! +%d" if m.tag == "beetle" else "+%d") % pts, 0.6)
+	pop_num(m.position + Vector3(0, 0.5, 0), "+%d" % pts, Color("ffd447") if pts >= 40 else Color("8fe04a"), pts >= 40)
+	if m.tag == "beetle":
+		say("Beetle beaten!", 0.8)
+		shake(0.2)
 	var t := m.tag
 	drop_mob(m)
 	player.act("eat")
@@ -2905,8 +3015,7 @@ func _hunt_end() -> void:
 	if fresh.size() > 0:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
 	lines.append_array(_egg_lines())
-	end_body.text = "\n".join(lines)
-	_show("end")
+	_show_end(lines)
 
 
 # =====================================================================
@@ -3117,6 +3226,7 @@ func _run_tick(dt: float) -> void:
 				if absf(it.z - P.z) < 0.9 and absf(it.x - P.x) < 0.95 and P.y < 1.6:
 					it.dead = true
 					run.bugs += 5 if it.gold else 1
+					pop_num(it.node.position + Vector3(0, 0.5, 0), "+%d" % (50 if it.gold else 10), Color("ffd447") if it.gold else Color("8fe04a"), it.gold)
 					Sfx.play("coin", -8.0)
 					burst(it.node.position, Color(1, 0.78, 0.23) if it.gold else Color(0.72, 0.95, 0.3), 10, 0.5)
 			_:
@@ -3129,6 +3239,11 @@ func _run_tick(dt: float) -> void:
 					inv = 1.3
 					player.act("hurt")
 					say("Ouch!", 0.7)
+					shake(0.5)
+					hit_stop(0.06)
+					if hurt_fx:
+						hurt_fx.modulate.a = 1.0
+						create_tween().tween_property(hurt_fx, "modulate:a", 0.0, 0.6)
 					if run.hearts <= 0:
 						if art == "phoenix_ember" and not run.ember:
 							run.ember = true
@@ -3166,8 +3281,7 @@ func _run_over() -> void:
 	if fresh.size() > 0:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
 	lines.append_array(_egg_lines())
-	end_body.text = "\n".join(lines)
-	_show("end")
+	_show_end(lines)
 
 # =====================================================================
 # Creature Battles: one against one in a small ring, best of three rounds
@@ -3222,7 +3336,18 @@ func _bat_round() -> void:
 	boss_name_lbl.text = "%s  -  %s" % [Data.SPECIES[bat.sp].name, "you %d - %d them" % [bat.wins[0], bat.wins[1]]]
 	boss_bar.value = 100
 	boss_panel.visible = true
-	say("Round %d" % bat.round, 1.4)
+	_round_pop(bat.round)
+
+func _round_pop(n: int) -> void:
+	_level_pop(0, "")
+	lvl_pop.text = "ROUND %d" % n
+	Sfx.play("ding", -2.0, 0.0)
+	await get_tree().create_timer(1.3).timeout
+	if state == "play" and mode == "battle":
+		_level_pop(0, "")
+		lvl_pop.text = "FIGHT!"
+		shake(0.25)
+		Sfx.play("roar", -6.0, 0.0)
 
 func _bat_hurt_opp(dmg: float) -> void:
 	if bat.done or bat.count > 0.0:
@@ -3231,6 +3356,7 @@ func _bat_hurt_opp(dmg: float) -> void:
 		dmg *= 0.5
 	opp.hp -= dmg / pow(psize, 1.25)
 	opp.flash = 0.15
+	opp.flash_hit()
 	if opp.hp <= 0.0:
 		_bat_round_end(true)
 
@@ -3256,7 +3382,11 @@ func _bat_round_end(won: bool) -> void:
 	bat.wins[0 if won else 1] += 1
 	(player if won else opp).act("happy")
 	(opp if won else player).act("hurt")
-	say("You win the round!" if won else "Round lost!", 1.6)
+	_level_pop(0, "")
+	lvl_pop.text = "ROUND WON!" if won else "ROUND LOST"
+	shake(0.4)
+	if won:
+		hit_stop(0.08)
 	get_tree().create_timer(1.8).timeout.connect(func():
 		if state != "play" or mode != "battle":
 			return
@@ -3289,9 +3419,8 @@ func _bat_finish() -> void:
 		lines.append("Unlocked: %s!" % ", ".join(fresh.map(func(sp): return Data.SPECIES[sp].name)))
 	end_title.text = "Victory!" if won else "Defeated!"
 	lines.append_array(_egg_lines())
-	end_body.text = "\n".join(lines)
 	boss_panel.visible = false
-	_show("end")
+	_show_end(lines)
 
 func _bat_tick(dt: float) -> void:
 	_hud()
@@ -3483,6 +3612,100 @@ func _bat_opp_skill(k: String, d: Vector3, dist: float) -> void:
 
 # =====================================================================
 # Effects
+# ---------------------------------------------------------------- game feel: shake, hit-stop, numbers
+var trauma := 0.0
+var _nums: Array = []
+var _num_i := 0
+var _stop_until := 0
+
+## Shake the camera (0..1). Bigger hits shake more; it settles by itself.
+func shake(a: float) -> void:
+	if not settings_shake:
+		return
+	trauma = minf(1.0, trauma + a)
+
+## Freeze the action for a blink on a big hit, so it lands.
+func hit_stop(sec: float) -> void:
+	if Time.get_ticks_msec() < _stop_until:
+		return
+	_stop_until = Time.get_ticks_msec() + int(sec * 1000) + 120
+	Engine.time_scale = 0.05
+	get_tree().create_timer(sec, true, false, true).timeout.connect(func(): Engine.time_scale = 1.0)
+
+## A number that pops out of whatever you hit and floats up.
+func pop_num(at: Vector3, txt: String, col: Color, big := false) -> void:
+	if _nums.is_empty():
+		for i in 24:
+			var l := Label3D.new()
+			l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			l.no_depth_test = true
+			l.fixed_size = true
+			l.pixel_size = 0.0011
+			l.font = UIS.title_font()
+			l.font_size = 64
+			l.outline_size = 14
+			l.outline_modulate = Color(0.1, 0.06, 0.02, 0.9)
+			l.render_priority = 10
+			l.visible = false
+			add_child(l)
+			_nums.append(l)
+	var l: Label3D = _nums[_num_i]
+	_num_i = (_num_i + 1) % _nums.size()
+	l.text = txt
+	l.modulate = col
+	l.font_size = 84 if big else 60
+	l.position = at + Vector3(randf_range(-0.3, 0.3), 0, randf_range(-0.3, 0.3)) * psize
+	l.visible = true
+	l.scale = Vector3.ONE * 0.4
+	var tw := create_tween()
+	tw.tween_property(l, "scale", Vector3.ONE * (1.25 if big else 1.0), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(l, "position", l.position + Vector3(0, psize * 1.2, 0), 0.8).set_ease(Tween.EASE_OUT)
+	tw.tween_property(l, "modulate:a", 0.0, 0.25)
+	tw.tween_callback(func(): l.visible = false)
+
+func _feel_tick(dt: float) -> void:
+	var real := dt / maxf(0.05, Engine.time_scale)
+	trauma = maxf(0.0, trauma - real * 1.5)
+	if cam:
+		var k := trauma * trauma
+		var tt := Time.get_ticks_msec() * 0.001
+		cam.h_offset = (sin(tt * 41.0) + sin(tt * 67.0) * 0.5) * k * 0.35 * maxf(1.0, psize * 0.5)
+		cam.v_offset = (sin(tt * 53.0 + 1.3) + sin(tt * 29.0) * 0.5) * k * 0.3 * maxf(1.0, psize * 0.5)
+	if lowhp_fx and state == "play":
+		var low := hp < max_hp * 0.3 and mode != "runner"
+		lowhp_fx.modulate.a = (0.45 + 0.35 * sin(Time.get_ticks_msec() * 0.006)) if low else 0.0
+
+func _flash_screen(c: Color, t: float) -> void:
+	var r := ColorRect.new()
+	r.color = c
+	r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uroot.add_child(r)
+	var tw := create_tween()
+	tw.tween_property(r, "color:a", 0.0, t)
+	tw.tween_callback(r.queue_free)
+
+## The big "LEVEL 12" in the middle of the screen, with the new title when it changes.
+func _level_pop(n: int, title: String) -> void:
+	if lvl_pop == null:
+		return
+	lvl_pop.text = "LEVEL %d" % n if title == "" else "LEVEL %d\n%s!" % [n, title.to_upper()]
+	lvl_pop.visible = true
+	lvl_pop.pivot_offset = lvl_pop.size * 0.5
+	lvl_pop.scale = Vector2(0.3, 0.3)
+	lvl_pop.modulate = Color.WHITE
+	var tw := create_tween()
+	tw.tween_property(lvl_pop, "scale", Vector2(1.08, 1.08), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(lvl_pop, "scale", Vector2.ONE, 0.12)
+	tw.tween_interval(0.55 if title == "" else 1.0)
+	tw.tween_property(lvl_pop, "modulate:a", 0.0, 0.3)
+	tw.tween_callback(func(): lvl_pop.visible = false)
+
+func _fmt(n: float) -> String:
+	if n >= 10000:
+		return "%.1fk" % (n / 1000.0)
+	return str(maxi(1, roundi(n)))
+
 func ring(at: Vector3, col: Color, r: float) -> void:
 	var mi := MeshInstance3D.new()
 	var m := StandardMaterial3D.new()
@@ -3755,6 +3978,46 @@ func _build_ui() -> void:
 	goals_panel = gp
 	gp.visible = false
 
+	# red edges when you get hurt, and a slow red pulse when health is low
+	for i in 2:
+		var vr := TextureRect.new()
+		var vg := Gradient.new()
+		vg.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+		vg.colors = PackedColorArray([Color(0.8, 0, 0, 0), Color(0.8, 0, 0, 0.05), Color(0.85, 0.05, 0.02, 0.55)])
+		var vt := GradientTexture2D.new()
+		vt.gradient = vg
+		vt.fill = GradientTexture2D.FILL_RADIAL
+		vt.fill_from = Vector2(0.5, 0.5)
+		vt.fill_to = Vector2(1.1, 0.5)
+		vr.texture = vt
+		vr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		vr.stretch_mode = TextureRect.STRETCH_SCALE
+		vr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		vr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vr.modulate.a = 0.0
+		hud.add_child(vr)
+		hud.move_child(vr, 0)
+		if i == 0:
+			hurt_fx = vr
+		else:
+			lowhp_fx = vr
+	lvl_pop = UIS.label("", 64, Color("ffd447"), true)
+	lvl_pop.add_theme_color_override("font_shadow_color", Color("6a3a08"))
+	lvl_pop.add_theme_constant_override("shadow_offset_x", 0)
+	lvl_pop.add_theme_constant_override("shadow_offset_y", 6)
+	lvl_pop.add_theme_color_override("font_outline_color", Color(0.15, 0.08, 0.0))
+	lvl_pop.add_theme_constant_override("outline_size", 10)
+	lvl_pop.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lvl_pop.set_anchors_preset(Control.PRESET_CENTER)
+	lvl_pop.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	lvl_pop.grow_vertical = Control.GROW_DIRECTION_BOTH
+	lvl_pop.offset_top = -170
+	lvl_pop.offset_bottom = -20
+	lvl_pop.offset_left = -400
+	lvl_pop.offset_right = 400
+	lvl_pop.visible = false
+	lvl_pop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(lvl_pop)
 	lbl_stats = _label("", 13, Color(0.85, 1, 0.85))
 	lbl_stats.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	lbl_stats.offset_left = 16
@@ -4205,6 +4468,7 @@ func _cycle_creature(step: int) -> void:
 	_show_home()
 
 func _show_home() -> void:
+	_end_preview()
 	state = "menu"
 	_clear_boss()
 	for m in mobs.duplicate():
@@ -4511,6 +4775,24 @@ func _build_lab() -> void:
 	root.visible = false
 	uroot.add_child(root)
 	panels["creatures"] = root
+	var hv := UIS.vbox(4)
+	hv.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hv.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hv.offset_top = 70
+	hv.offset_left = -180
+	hv.offset_right = 180
+	hv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(hv)
+	crit_count = UIS.label("", 15, Color("d8e8d8"))
+	crit_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hv.add_child(crit_count)
+	crit_bar = UIS.bar(0.0, UIS.LIME, 8.0)
+	hv.add_child(crit_bar)
+	crit_head = UIS.label("", 28, Color.WHITE, true)
+	crit_head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	crit_head.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
+	crit_head.add_theme_constant_override("shadow_offset_y", 3)
+	hv.add_child(crit_head)
 	var left := _lab_column(root, true, 330)
 	lab_list_a = GridContainer.new()
 	lab_list_a.columns = 2
@@ -4682,6 +4964,8 @@ func _lab_column(parent: Control, left: bool, w: float) -> VBoxContainer:
 	return v
 
 func _open_lab_tab(t: String) -> void:
+	if t != "creatures":
+		_end_preview()
 	_save_lab()
 	lab_tab = t
 	var L := Save.loadout(player.species)
@@ -4708,7 +4992,7 @@ func _open_lab_tab(t: String) -> void:
 			b.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
 
 func _save_lab() -> void:
-	if lab_tab != "":
+	if lab_tab != "" and preview_sp == "":
 		Save.set_loadout(player.species, lab_pick, lab_art)
 
 func _fill_list(g: GridContainer) -> void:
@@ -4759,24 +5043,50 @@ func _crit_tile(sp: String, open: bool, on: bool) -> Button:
 	tr.custom_minimum_size = Vector2(0, 74)
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if not open:
-		tr.modulate = Color(0.25, 0.25, 0.25)
+		tr.modulate = Color(0.08, 0.1, 0.16)
 	v.add_child(tr)
 	var nl := UIS.label(("🔒 " if not open else "") + S.name, 13, UIS.GOLD if not open else UIS.TEXT)
 	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(nl)
 	if not open:
-		var gl := UIS.label(Data.goal_text(sp), 11, UIS.MUTED)
-		gl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		v.add_child(gl)
+		var g: Array = Data.GOALS.get(sp, [])
+		if not g.is_empty():
+			var pr := _goal_progress(g)
+			if int(pr[1]) > 1:
+				var pb := UIS.bar(float(pr[0]) / pr[1] * 100.0, Color("ffb53c"), 6.0)
+				pb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				v.add_child(pb)
 	return b
+
+## Progress towards unlocking a creature: [have, need].
+func _goal_progress(g: Array) -> Array:
+	var need := int(g[1])
+	var have := Save.mantis_stage() if g[0] == "mantisStage" else Save.stat(g[0])
+	return [mini(have, need), need]
+
+func _end_preview() -> void:
+	if preview_sp != "":
+		preview_sp = ""
+		_make_player()
+		_place_on_podium()
 
 func _lab_choose(sp: String) -> void:
 	if not Save.is_unlocked(sp):
-		Sfx.play("hurt", -10.0, 0.0)
+		# look at a locked creature: its shadow on the podium and how to get it
+		if lab_tab != "creatures":
+			lab_tab = "creatures"
+		preview_sp = sp
+		_make_player()
+		_place_on_podium()
+		Sfx.play("click", -6.0, 0.0)
+		_open_lab_tab("creatures")
 		return
 	_save_lab()
+	if preview_sp != "":
+		preview_sp = ""
+		_make_player()
+		_place_on_podium()
 	if sp != player.species:
 		Save.set_active(sp, "")
 		_make_player()
@@ -4793,27 +5103,95 @@ func _lab_info() -> void:
 		c.queue_free()
 	var sp := player.species
 	var S: Dictionary = Data.SPECIES[sp]
-	lab_info_a.add_child(UIS.label(Save.display_name(sp), 24))
+	var open := preview_sp == ""
+	# collection counter over the podium
+	var got := 0
+	for x in Data.ORDER:
+		got += 1 if Save.is_unlocked(x) else 0
+	crit_count.text = "🎒  %d of %d creatures" % [got, Data.ORDER.size()]
+	crit_bar.value = float(got) / Data.ORDER.size() * 100.0
+	crit_head.text = (Save.display_name(sp) if open else S.name)
+	crit_head.add_theme_color_override("font_color", Color("ffd447") if S.get("legendary", false) else Color.WHITE)
+	# kind of creature
+	var tag_t := "LEGENDARY" if S.get("legendary", false) else ("STARTER" if sp in Data.STARTERS else "UNLOCKED")
+	var tag_c := Color("ffd447") if S.get("legendary", false) else (Color("8fe04a") if sp in Data.STARTERS else Color("4ab8ff"))
+	if not open:
+		tag_t = "LOCKED"
+		tag_c = Color("9db7a2")
+	var tag := PanelContainer.new()
+	tag.add_theme_stylebox_override("panel", UIS.box(tag_c, Color(0, 0, 0, 0), 0, 10, 3))
+	tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	var tl := UIS.label(("🔒 " if not open else "") + tag_t, 13, UIS.DARK_TEXT)
+	tl.add_theme_constant_override("shadow_offset_y", 0)
+	tag.add_child(tl)
+	lab_info_a.add_child(tag)
+	lab_info_a.add_child(UIS.label(S.name, 24, Color.WHITE, true))
 	var bl := UIS.label(S.blurb, 14, UIS.MUTED)
 	bl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lab_info_a.add_child(bl)
-	lab_info_a.add_child(UIS.heading("Power stats"))
+	if not open:
+		# how to unlock it, with a progress bar
+		var gp := PanelContainer.new()
+		gp.add_theme_stylebox_override("panel", UIS.box(Color(42 / 255.0, 35 / 255.0, 16 / 255.0, 0.9), Color("6b5420"), 2, 16, 12))
+		var gv := UIS.vbox(6)
+		gp.add_child(gv)
+		gv.add_child(UIS.heading("How to unlock", Color("ffb53c"), 14))
+		var gl := UIS.label(Data.goal_text(sp), 18, Color.WHITE)
+		gl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		gv.add_child(gl)
+		var g: Array = Data.GOALS.get(sp, [])
+		if not g.is_empty():
+			var pr := _goal_progress(g)
+			if int(pr[1]) > 1:
+				gv.add_child(UIS.bar(float(pr[0]) / pr[1] * 100.0, Color("ffb53c"), 12.0))
+				gv.add_child(UIS.label("%d / %d" % [pr[0], pr[1]], 14, UIS.TEXT))
+			var go_mode: String = {"world": "world", "hunt": "hunt", "runner": "runner", "wins": "battle", "boss": "world", "iceboss": "world"}.get(g[0], "")
+			if go_mode != "":
+				var names := {"world": "Open World", "hunt": "Bug Hunt", "runner": "Endless Runner", "battle": "Creature Battles"}
+				var gb := UIS.button("▶  Play %s" % names[go_mode], "primary", 16)
+				gb.custom_minimum_size = Vector2(0, 46)
+				gb.pressed.connect(func():
+					_end_preview()
+					if go_mode == "world":
+						_refresh_worlds()
+						_show("worlds")
+					else:
+						_go({"mode": go_mode}))
+				gv.add_child(gb)
+		lab_info_a.add_child(gp)
+		lab_info_a.add_child(UIS.heading("Power stats", UIS.MUTED, 13))
+		lab_info_a.add_child(_stat_rows(S))
+		return
+	lab_info_a.add_child(UIS.heading("Power stats", UIS.MUTED, 13))
 	lab_info_a.add_child(_stat_rows(S))
-	lab_info_a.add_child(UIS.heading("Stars"))
-	var sr := UIS.vbox(4)
+	lab_info_a.add_child(UIS.heading("Stars", UIS.MUTED, 13))
+	var sr := GridContainer.new()
+	sr.columns = 2
+	sr.add_theme_constant_override("h_separation", 16)
 	for w in Data.WORLDS:
-		var st := Save.world_stars(sp, w.key)
 		var line := ""
-		for b2 in st:
-			line += "⭐" if b2 else "☆"
-		sr.add_child(UIS.label("%s   %s" % [line, w.name], 14))
+		for b2 in Save.world_stars(sp, w.key):
+			line += "★" if b2 else "☆"
+		sr.add_child(UIS.label("%s %s" % [WORLD_LOOK.get(w.key, WORLD_LOOK.forest)[0], w.name], 14))
+		sr.add_child(UIS.label(line, 15, Color("ffd447")))
 	lab_info_a.add_child(sr)
 	if S.has("skins"):
-		lab_info_a.add_child(UIS.heading("Skins"))
+		lab_info_a.add_child(UIS.heading("Skins", UIS.MUTED, 13))
 		lab_info_a.add_child(_skin_row(sp))
-	var go := UIS.button("🎨  Edit this creature", "primary", 17)
+	var row := UIS.hbox(8)
+	var go := UIS.button("🎨  Edit", "dark", 16)
+	go.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	go.custom_minimum_size = Vector2(0, 46)
 	go.pressed.connect(_open_lab_tab.bind("edit"))
-	lab_info_a.add_child(go)
+	row.add_child(go)
+	var pl := UIS.button("▶  Play", "primary", 16)
+	pl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pl.custom_minimum_size = Vector2(0, 46)
+	pl.pressed.connect(func():
+		_save_lab()
+		_show_home())
+	row.add_child(pl)
+	lab_info_a.add_child(row)
 
 func _stat_rows(S: Dictionary) -> VBoxContainer:
 	var v := UIS.vbox(4)
@@ -5876,28 +6254,106 @@ func _replay(from_level: int) -> Dictionary:
 	return {"mode": "throne" if W.get("main", false) else "world", "world": W.key, "stage": W.get("stage", 1), "start_level": from_level}
 
 # ---- results
+var end_list: VBoxContainer
+
 func _build_end() -> void:
-	var v := _panel("end", 620, 420)
-	end_title = UIS.label("", 38, UIS.GOLD, true)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.visible = false
+	uroot.add_child(root)
+	panels["end"] = root
+	var dim := ColorRect.new()
+	dim.color = Color(6 / 255.0, 10 / 255.0, 8 / 255.0, 0.6)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+	var card := PanelContainer.new()
+	var sb := UIS.box(Color("13261b"), Color("2b4a36"), 2, 34, 26)
+	sb.shadow_color = Color(0, 0, 0, 0.5)
+	sb.shadow_size = 24
+	card.add_theme_stylebox_override("panel", sb)
+	card.set_anchors_preset(Control.PRESET_CENTER)
+	card.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	card.grow_vertical = Control.GROW_DIRECTION_BOTH
+	card.custom_minimum_size = Vector2(820, 0)
+	root.add_child(card)
+	var v := UIS.vbox(14)
+	card.add_child(v)
+	end_title = UIS.label("", 56, Color("ffd447"), true)
+	end_title.add_theme_color_override("font_shadow_color", Color("6a3a08"))
+	end_title.add_theme_constant_override("shadow_offset_x", 0)
+	end_title.add_theme_constant_override("shadow_offset_y", 5)
 	end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(end_title)
-	end_body = _label("", 19)
-	end_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	end_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	end_body = UIS.label("", 20)
+	end_body.visible = false
 	v.add_child(end_body)
-	var row := HBoxContainer.new()
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, 330)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	end_list = UIS.vbox(8)
+	end_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(end_list)
+	var row := UIS.hbox(14)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 12)
 	v.add_child(row)
-	var again := _button("Play again", 22)
+	var again := UIS.button("▶  Play again", "primary", 26)
+	again.custom_minimum_size = Vector2(280, 72)
 	again.pressed.connect(func(): _go(_replay(1)))
 	row.add_child(again)
-	var home := _button("Home", 22, Color(0.85, 0.85, 0.8))
+	var home := UIS.button("🏠  Home", "dark", 26)
+	home.custom_minimum_size = Vector2(220, 72)
 	home.pressed.connect(func(): _go({}))
 	row.add_child(home)
 
-## Feathers and the golden egg: shown at the end of every game.
-## Full-screen trophy moment, like the web's feather pop: golden glow, the 3D feather drifting down.
+## The results, one row at a time: plain lines for how you did, glowing chips for what you won.
+func _show_end(lines: Array) -> void:
+	_show("end")
+	for c in end_list.get_children():
+		c.queue_free()
+	var kinds := [["Feather", "🪶", Color("ffd447")], ["Egg", "🥚", Color("ffd447")], ["chest", "🎁", Color("b06cff")], ["artifact", "💎", Color("4ab8ff")],
+		["joins your team", "🎉", Color("8fe04a")], ["nlocked", "🎉", Color("8fe04a")], ["new star", "⭐", Color("ffd447")], ["Level %d!", "⬆️", Color("8fe04a")], ["copy", "💎", Color("4ab8ff")], ["dust", "✨", Color("c9a8ff")]]
+	var rows: Array = []
+	for ln in lines:
+		var t: String = ln
+		var icon := ""
+		var col := Color.WHITE
+		for k in kinds:
+			if t.findn(k[0]) >= 0 or (k[0] == "Level %d!" and t.ends_with("!") and t.findn("Level") >= 0 and t.findn(":") >= 0):
+				icon = k[1]
+				col = k[2]
+				break
+		var r: Control
+		if icon != "":
+			var pc := PanelContainer.new()
+			var psb := UIS.box(Color(col.r, col.g, col.b, 0.12), Color(col.r, col.g, col.b, 0.7), 2, 18, 10)
+			pc.add_theme_stylebox_override("panel", psb)
+			var h := UIS.hbox(12)
+			pc.add_child(h)
+			h.add_child(UIS.label(icon, 30))
+			var l := UIS.label(t, 22, col.lerp(Color.WHITE, 0.35))
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			h.add_child(l)
+			r = pc
+		else:
+			var l := UIS.label(t, 22, Color("d8e8d8"))
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			r = l
+		r.modulate.a = 0.0
+		end_list.add_child(r)
+		rows.append([r, icon != ""])
+	end_title.pivot_offset = end_title.size * 0.5
+	end_title.scale = Vector2(0.5, 0.5)
+	var tw := create_tween()
+	tw.tween_property(end_title, "scale", Vector2.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	for it in rows:
+		tw.tween_interval(0.16 if it[1] else 0.08)
+		tw.tween_callback(func(): Sfx.play("coin" if it[1] else "click", -8.0 if it[1] else -14.0, 0.0))
+		tw.tween_property(it[0], "modulate:a", 1.0, 0.18)
+
 func _trophy_pops(list: Array) -> void:
 	await get_tree().create_timer(0.6).timeout
 	for it in list:
@@ -6089,11 +6545,10 @@ func _end(win: bool) -> void:
 		for k in Save.check_art_goals():
 			lines.append("New artifact: %s!" % Data.ARTIFACTS[k].name)
 	if found.size() > 0:
-		lines.append("Chests found: %s (open them in your Bag)" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
+		lines.append("Chests found: %s (open them in the Lab)" % ", ".join(found.map(func(r): return Data.RARITY[r].name)))
 	lines.append("Level %d  -  ate %d bugs  -  %s played" % [lvl + 1, eaten, mins])
 	lines.append_array(_egg_lines())
-	end_body.text = "\n".join(lines)
-	_show("end")
+	_show_end(lines)
 
 func _hud() -> void:
 	bar_hp.value = hp / max_hp * 100.0
@@ -6367,6 +6822,24 @@ func _autotest() -> void:
 	_refresh_edit()
 	await get_tree().create_timer(0.5).timeout
 	await shot.call("lab")
+	var lockd := ""
+	for spx in Data.ORDER:
+		if not Save.is_unlocked(spx):
+			lockd = spx
+			break
+	_open_lab_tab("creatures")
+	await get_tree().create_timer(0.4).timeout
+	await shot.call("crit_open")
+	if lockd == "":
+		lockd = "panda"
+	if lockd != "":
+		preview_sp = lockd
+		_make_player()
+		_place_on_podium()
+		_open_lab_tab("creatures")
+		await get_tree().create_timer(0.8).timeout
+		await shot.call("crit_locked")
+		_end_preview()
 	var sp0 := player.species
 	for spx in [sp0, "fox", "gecko"]:
 		Save.set_active(spx, "")
