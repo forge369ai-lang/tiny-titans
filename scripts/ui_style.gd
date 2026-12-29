@@ -153,3 +153,20 @@ static func hbox(sep := 8) -> HBoxContainer:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", sep)
 	return h
+
+
+## A rounded gradient card (ColorRect with the ui_grad shader). Keeps its size in step with the shader.
+static func grad(c1: Color, c2: Color, radius := 24.0, edge := Color(1, 1, 1, 0.12), edge_w := 2.0, glow := Color(1, 1, 1, 0.0)) -> ColorRect:
+	var r := ColorRect.new()
+	var m := ShaderMaterial.new()
+	m.shader = load("res://scripts/ui_grad.gdshader")
+	m.set_shader_parameter("c1", c1)
+	m.set_shader_parameter("c2", c2)
+	m.set_shader_parameter("radius", radius)
+	m.set_shader_parameter("edge", edge)
+	m.set_shader_parameter("edge_w", edge_w)
+	m.set_shader_parameter("glow", glow)
+	r.material = m
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	r.resized.connect(func(): m.set_shader_parameter("size", r.size))
+	return r

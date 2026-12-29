@@ -122,6 +122,12 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var hero_boss: TextureRect
+var home_badges := {}
+var home_plate: PanelContainer
+var home_arrows_list: Array = []
+var home_hint: Label
+var home_cx := 0.74
 var preview_sp := ""
 var crit_head: Label
 var crit_count: Label
@@ -996,10 +1002,13 @@ func _update_camera(dt: float) -> void:
 		# home: creature sits right of centre, above its name plate (as on the web)
 		var vr := get_viewport().get_visible_rect().size
 		var asp := vr.x / maxf(1.0, vr.y)
-		var side := -f * (0.62 * asp / 1.78) if lab_tab == "" else -f * 0.05
-		var lift := -f * 0.12 if lab_tab == "" else f * 0.1
-		focus = player.position + Vector3(side * 1.25, lift, 0)
-		target = player.position + Vector3(side * 1.25, f * 0.62 + lift, f * (3.0 if lab_tab == "" else 2.1))
+		# the camera looks off to the side so the creature lands at home_cx across the screen
+		var hdist := f * (2.25 if lab_tab == "" else 2.1)
+		var half_w := hdist * tan(deg_to_rad(cam.fov * 0.5)) * asp
+		var side := -(home_cx - 0.5) * 2.0 * half_w if lab_tab == "" else -f * 0.05
+		var lift := -f * 0.05 if lab_tab == "" else f * 0.1
+		focus = player.position + Vector3(side, lift, 0)
+		target = player.position + Vector3(side, f * 0.55 + lift, hdist)
 		cam.global_position = target
 		cam.look_at(focus, Vector3.UP)
 		cam.far = 300.0
@@ -1020,7 +1029,7 @@ func _update_camera(dt: float) -> void:
 		cam.global_position = cam.global_position.lerp(want, clampf(dt * 4.0, 0.0, 1.0))
 		cam.look_at(mid + Vector3(0, 0.8, 0), Vector3.UP)
 		return
-	target = _keep_out_of_trees(focus, target)
+	# no more pulling the camera in when trees get close: anything between it and you fades away instead
 	var tl := Vector2(target.x, target.z).length()
 	if tl > WORLD_R + 20.0:
 		var k := (WORLD_R + 20.0) / tl
@@ -1030,7 +1039,7 @@ func _update_camera(dt: float) -> void:
 	target.y = maxf(target.y, gmin)
 	cam.global_position = cam.global_position.lerp(target, clampf(dt * 5.0, 0.0, 1.0))
 	var cdist := cam.global_position.distance_to(player.position)
-	nature.set_fade(cdist * 0.62, cdist * 0.82)
+	nature.set_fade(cdist * 0.84, cdist * 1.02)
 	cam_look = cam_look.lerp(focus + Vector3(0, 0.8, 0), clampf(dt * 7.0, 0.0, 1.0))
 	cam.look_at(cam_look, Vector3.UP)
 	cam.far = 260.0 + s * 26.0
@@ -4193,11 +4202,11 @@ func _build_home() -> void:
 	root.visible = false
 	uroot.add_child(root)
 	panels["home"] = root
-	# the web's dark wash on the left, so the cards read clearly over the world
+	# a soft dark fade behind the left side so the cards stand out from the world
 	var wash := TextureRect.new()
 	var wg := Gradient.new()
-	wg.offsets = PackedFloat32Array([0.0, 0.38, 0.62, 0.75])
-	wg.colors = PackedColorArray([Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.92), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.78), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.15), Color(9 / 255.0, 20 / 255.0, 14 / 255.0, 0.0)])
+	wg.offsets = PackedFloat32Array([0.0, 0.42, 0.58])
+	wg.colors = PackedColorArray([Color(4 / 255.0, 12 / 255.0, 8 / 255.0, 0.72), Color(4 / 255.0, 12 / 255.0, 8 / 255.0, 0.45), Color(4 / 255.0, 12 / 255.0, 8 / 255.0, 0.0)])
 	var wt := GradientTexture2D.new()
 	wt.gradient = wg
 	wt.fill_from = Vector2(0, 0.5)
@@ -4211,158 +4220,257 @@ func _build_home() -> void:
 	wash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(wash)
 	var K := 1.6
-	# logo: TINY spaced out in lime over TITANS in the shaded font, tilted a little
+	# logo
 	var logo := Control.new()
-	logo.position = Vector2(14 * K, 12 * K)
+	logo.position = Vector2(30, 14)
 	logo.rotation = deg_to_rad(-3)
 	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(logo)
 	var tiny_f := FontVariation.new()
 	tiny_f.base_font = UIS.title_font()
-	tiny_f.spacing_glyph = int(18 * K * 0.32)
+	tiny_f.spacing_glyph = 9
 	var t1 := Label.new()
 	t1.text = "TINY"
 	t1.add_theme_font_override("font", tiny_f)
-	t1.add_theme_font_size_override("font_size", int(19 * K))
+	t1.add_theme_font_size_override("font_size", 28)
 	t1.add_theme_color_override("font_color", Color("bff36a"))
 	t1.add_theme_color_override("font_shadow_color", Color("1d4a14"))
 	t1.add_theme_constant_override("shadow_offset_x", 0)
-	t1.add_theme_constant_override("shadow_offset_y", int(3 * K))
-	t1.position = Vector2(0.2 * 19 * K, 0)
+	t1.add_theme_constant_override("shadow_offset_y", 4)
+	t1.position = Vector2(5, 0)
 	logo.add_child(t1)
-	var shade_f: FontFile = load("res://assets/fonts/bungee_shade.woff2")
 	var t2 := Label.new()
 	t2.text = "TITANS"
-	t2.add_theme_font_override("font", shade_f)
-	t2.add_theme_font_size_override("font_size", int(42 * K))
+	t2.add_theme_font_override("font", load("res://assets/fonts/bungee_shade.woff2"))
+	t2.add_theme_font_size_override("font_size", 62)
 	t2.add_theme_color_override("font_color", Color("ffcf3f"))
 	t2.add_theme_color_override("font_shadow_color", Color("8a4b0e"))
 	t2.add_theme_constant_override("shadow_offset_x", 0)
-	t2.add_theme_constant_override("shadow_offset_y", int(4 * K))
-	t2.position = Vector2(0, 19 * K * 0.95)
+	t2.add_theme_constant_override("shadow_offset_y", 6)
+	t2.position = Vector2(0, 26)
 	logo.add_child(t2)
-	# the four game modes
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", int(10 * K))
-	grid.add_theme_constant_override("v_separation", int(10 * K))
-	grid.position = Vector2(16 * K, 112 * K)
-	root.add_child(grid)
-	var modes := [
-		["🏃", "Endless Runner", "Dodge rocks, grab bugs.", Color("ff9a3a"), "runner"],
-		["🌍", "Open World", "Five worlds, five bosses.", Color("8fe04a"), "world"],
-		["🐛", "Bug Hunt", "Catch the bugs on your list.", Color("ffd447"), "hunt"],
-		["⚔️", "Creature Battles", "Best of 3 rounds.", Color("ff6a5a"), "battle"],
-	]
+	var LX := 30.0
+	var LW := 730.0
 	mode_best = {}
-	for md in modes:
-		var card := _mode_card(md[0], md[1], md[2], md[3])
-		var key: String = md[4]
-		mode_best[key] = card.get_meta("best")
-		card.pressed.connect(func():
+	# the hero: Open World, big
+	var hero := _home_card(Vector2(LX, 128), Vector2(LW, 222), Color("3f9a3a"), Color("0f3a22"), Color("8fe04a"))
+	root.add_child(hero)
+	var hv := UIS.vbox(2)
+	hv.position = Vector2(28, 20)
+	hv.size = Vector2(LW * 0.6, 190)
+	hv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero.add_child(hv)
+	var htag := UIS.label("🌍  ADVENTURE", 17, Color("cfff9a"))
+	htag.add_theme_constant_override("shadow_offset_y", 0)
+	hv.add_child(htag)
+	hv.add_child(UIS.label("Open World", 50, Color.WHITE, true))
+	var hd := UIS.label("Grow from a tiny hatchling to a Titan. Five worlds, five bosses.", 19, Color(1, 1, 1, 0.85))
+	hd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hv.add_child(hd)
+	var hb := UIS.label("", 19, Color("ffd447"))
+	hv.add_child(hb)
+	mode_best["world"] = hb
+	hero_boss = TextureRect.new()
+	hero_boss.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	hero_boss.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hero_boss.position = Vector2(LW - 290, 6)
+	hero_boss.size = Vector2(250, 150)
+	hero_boss.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero.add_child(hero_boss)
+	var play := PanelContainer.new()
+	var psb := UIS.box(UIS.LIME, Color(0, 0, 0, 0), 0, 40, 0)
+	psb.content_margin_left = 30
+	psb.content_margin_right = 30
+	psb.content_margin_top = 10
+	psb.content_margin_bottom = 10
+	psb.shadow_color = Color(0.72, 0.95, 0.3, 0.45)
+	psb.shadow_size = 14
+	play.add_theme_stylebox_override("panel", psb)
+	play.position = Vector2(LW - 240, 150)
+	play.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pl := UIS.label("▶  PLAY", 30, UIS.DARK_TEXT, true)
+	pl.add_theme_constant_override("shadow_offset_y", 0)
+	play.add_child(pl)
+	hero.add_child(play)
+	hero.pressed.connect(func():
+		Sfx.play("click", -6.0, 0.0)
+		_refresh_worlds()
+		_show("worlds"))
+	# three more modes as coloured tiles
+	var tiles := [
+		["🏃", "Endless Runner", "runner", Color("ff9a3a"), Color("5a2a0a")],
+		["🐛", "Bug Hunt", "hunt", Color("e8c23a"), Color("4a3a08")],
+		["⚔️", "Creature Battles", "battle", Color("ff5a4a"), Color("4a1010")],
+	]
+	var tw := (LW - 24.0) / 3.0
+	for i in tiles.size():
+		var T: Array = tiles[i]
+		var c := _home_card(Vector2(LX + i * (tw + 12), 366), Vector2(tw, 176), T[3], T[4], T[3])
+		root.add_child(c)
+		var cv := UIS.vbox(0)
+		cv.position = Vector2(20, 14)
+		cv.size = Vector2(tw - 40, 150)
+		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		c.add_child(cv)
+		cv.add_child(UIS.label(T[0], 44))
+		var tn := UIS.label(T[1], 22, Color.WHITE, true)
+		tn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cv.add_child(tn)
+		var tb := UIS.label("", 16, Color(1, 1, 1, 0.85))
+		tb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		tb.add_theme_constant_override("shadow_offset_y", 0)
+		cv.add_child(tb)
+		mode_best[T[2]] = tb
+		var key: String = T[2]
+		c.pressed.connect(func():
 			Sfx.play("click", -6.0, 0.0)
-			if key == "world":
-				_refresh_worlds()
-				_show("worlds")
-			else:
-				_go({"mode": key}))
-		grid.add_child(card)
-	home_best = UIS.label("", int(12 * K), Color("9db7a2"))
-	home_best.position = Vector2(18 * K, 112 * K + 2 * 70 * K + 22 * K)
+			_go({"mode": key}))
+	# the Lab, in three buttons with little counters
+	home_badges = {}
+	var util := [["🎒", "Creatures", "creatures"], ["🎁", "Artifacts", "bag"], ["🏆", "Collection", "collect"]]
+	for i in util.size():
+		var U: Array = util[i]
+		var c := _home_card(Vector2(LX + i * (tw + 12), 556), Vector2(tw, 74), Color("1c3426"), Color("0e1d14"), Color(1, 1, 1, 0.14))
+		root.add_child(c)
+		var h := UIS.hbox(8)
+		h.position = Vector2(16, 0)
+		h.size = Vector2(tw - 26, 74)
+		h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		c.add_child(h)
+		var ic := UIS.label(U[0], 30)
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(ic)
+		var ul := UIS.label(U[1], 19, Color.WHITE, true)
+		ul.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		ul.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(ul)
+		var badge := PanelContainer.new()
+		badge.add_theme_stylebox_override("panel", UIS.box(Color("ff5a4a"), Color(0, 0, 0, 0), 0, 20, 4))
+		badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var bl := UIS.label("", 15, Color.WHITE)
+		bl.add_theme_constant_override("shadow_offset_y", 0)
+		badge.add_child(bl)
+		h.add_child(badge)
+		home_badges[U[2]] = [badge, bl]
+		var tab: String = U[2]
+		c.pressed.connect(func():
+			Sfx.play("click", -6.0, 0.0)
+			_open_lab_tab(tab))
+	home_best = UIS.label("", 16, Color("9db7a2"))
+	home_best.visible = false
 	root.add_child(home_best)
 	# settings, top right
-	var gear := _round_btn("⚙️", 46 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), int(20 * K))
+	var gear := _round_btn("⚙️", 64, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), 30)
 	gear.mouse_filter = Control.MOUSE_FILTER_STOP
 	gear.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	gear.offset_left = -(14 + 46) * K
-	gear.offset_right = -14 * K
-	gear.offset_top = 12 * K
-	gear.offset_bottom = (12 + 46) * K
+	gear.offset_left = -88
+	gear.offset_right = -24
+	gear.offset_top = 18
+	gear.offset_bottom = 82
 	gear.pressed.connect(func(): _show("settings"))
 	root.add_child(gear)
-	var hint := PanelContainer.new()
-	hint.add_theme_stylebox_override("panel", UIS.box(Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.45), Color(0, 0, 0, 0), 0, 40, int(4 * K)))
-	hint.anchor_left = 0.71
-	hint.anchor_right = 0.71
-	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	hint.offset_top = 14 * K
-	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var hl := UIS.label("Drag to spin · tap to say hi", int(12 * K), Color(1, 1, 1, 0.7))
-	hint.add_child(hl)
-	root.add_child(hint)
-	# round arrows either side of the creature
+	# the creature side: arrows either side, a name plate under the podium
+	var CX := 0.0  # set by anchors below: centre of the right-hand space
 	for i in 2:
-		var ab := _round_btn("‹" if i == 0 else "›", 50 * K, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), int(34 * K))
+		var ab := _round_btn("‹" if i == 0 else "›", 72, Color(10 / 255.0, 24 / 255.0, 15 / 255.0, 0.55), Color(1, 1, 1, 0.25), 52)
 		ab.mouse_filter = Control.MOUSE_FILTER_STOP
-		ab.anchor_left = 0.5 if i == 0 else 0.92
-		ab.anchor_right = ab.anchor_left
-		ab.anchor_top = 0.33
-		ab.anchor_bottom = 0.33
-		ab.offset_left = -25 * K
-		ab.offset_right = 25 * K
-		ab.offset_top = -25 * K
-		ab.offset_bottom = 25 * K
+		ab.anchor_left = 0.0
+		ab.anchor_right = 0.0
+		ab.anchor_top = 0.42
+		ab.anchor_bottom = 0.42
+		ab.offset_top = -36
+		ab.offset_bottom = 36
+		home_arrows_list.append(ab)
 		ab.pressed.connect(_cycle_creature.bind(-1 if i == 0 else 1))
 		root.add_child(ab)
-	# the creature's plate, bottom right: gold edge, name, skills and two buttons
+	var hint := UIS.label("Drag to spin · tap to say hi", 16, Color(1, 1, 1, 0.6))
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	home_hint = hint
+	root.add_child(hint)
 	var card := PanelContainer.new()
-	var psb := UIS.box(Color(14 / 255.0, 29 / 255.0, 20 / 255.0, 0.92), Color(1, 207 / 255.0, 63 / 255.0, 0.35), 2, int(18 * K), int(11 * K))
-	psb.shadow_color = Color(0, 0, 0, 0.45)
-	psb.shadow_size = 16
-	psb.shadow_offset = Vector2(0, 8)
-	card.add_theme_stylebox_override("panel", psb)
-	card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	card.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	var csb := UIS.box(Color(10 / 255.0, 22 / 255.0, 15 / 255.0, 0.88), Color(1, 207 / 255.0, 63 / 255.0, 0.45), 2, 26, 14)
+	csb.shadow_color = Color(0, 0, 0, 0.4)
+	csb.shadow_size = 14
+	card.add_theme_stylebox_override("panel", csb)
+	card.anchor_top = 1.0
+	card.anchor_bottom = 1.0
 	card.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	card.custom_minimum_size = Vector2(400 * K, 0)
-	card.offset_right = -16 * K
-	card.offset_bottom = -14 * K
+	card.offset_bottom = -22
+	card.custom_minimum_size = Vector2(560, 0)
+	home_plate = card
 	root.add_child(card)
-	var cv := UIS.vbox(int(5 * K))
-	card.add_child(cv)
-	home_name = UIS.label("", int(20 * K), Color.WHITE, true)
-	cv.add_child(home_name)
-	home_blurb = UIS.label("", int(12 * K), Color("9db7a2"))
-	home_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	home_blurb.add_theme_constant_override("shadow_offset_y", 0)
-	cv.add_child(home_blurb)
-	home_chips = HFlowContainer.new()
-	home_chips.add_theme_constant_override("h_separation", int(6 * K))
-	home_chips.add_theme_constant_override("v_separation", int(4 * K))
-	cv.add_child(home_chips)
-	home_stats = UIS.hbox(int(8 * K))
-	cv.add_child(home_stats)
-	var brow := UIS.hbox(int(8 * K))
-	cv.add_child(brow)
-	var bc := UIS.button("🎒  Creatures", "primary", int(14 * K))
-	bc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bc.custom_minimum_size = Vector2(0, 36 * K)
-	for st in ["normal", "hover", "pressed"]:
-		bc.add_theme_stylebox_override(st, UIS.box(UIS.LIME.darkened(0.1 if st == "pressed" else 0.0), Color(0, 0, 0, 0), 0, int(14 * K), 0))
-	bc.pressed.connect(func(): _open_lab_tab("creatures"))
-	brow.add_child(bc)
-	var be := UIS.button("🎨  Edit", "dark", int(14 * K))
-	be.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	be.custom_minimum_size = Vector2(0, 36 * K)
-	for st in ["normal", "hover", "pressed"]:
-		be.add_theme_stylebox_override(st, UIS.box(Color(1, 1, 1, 0.08 if st != "pressed" else 0.16), Color(1, 1, 1, 0.15), 1, int(14 * K), 0))
+	var cv2 := UIS.vbox(6)
+	card.add_child(cv2)
+	var nrow := UIS.hbox(10)
+	cv2.add_child(nrow)
+	home_name = UIS.label("", 30, Color.WHITE, true)
+	home_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nrow.add_child(home_name)
+	var be := UIS.button("🎨 Edit", "dark", 18)
+	be.custom_minimum_size = Vector2(110, 44)
 	be.pressed.connect(func(): _open_lab_tab("edit"))
-	brow.add_child(be)
-	home_boss = UIS.button("", Color("ffc83a"), int(14 * K))
+	nrow.add_child(be)
+	home_blurb = UIS.label("", 16, Color("9db7a2"))
+	home_blurb.visible = false
+	cv2.add_child(home_blurb)
+	home_chips = HFlowContainer.new()
+	home_chips.add_theme_constant_override("h_separation", 8)
+	home_chips.add_theme_constant_override("v_separation", 6)
+	cv2.add_child(home_chips)
+	home_stats = UIS.hbox(8)
+	home_stats.visible = false
+	cv2.add_child(home_stats)
+	home_boss = UIS.button("", Color("ffc83a"), 20)
 	for st in ["normal", "hover", "pressed"]:
-		var mb := UIS.box(Color("2a3a1e") if st != "pressed" else Color("3a4a2e"), Color("ffc83a"), 2, int(16 * K), int(8 * K))
-		home_boss.add_theme_stylebox_override(st, mb)
+		home_boss.add_theme_stylebox_override(st, UIS.box(Color("2a3a1e") if st != "pressed" else Color("3a4a2e"), Color("ffc83a"), 2, 20, 10))
 	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 		home_boss.add_theme_color_override(st, Color("ffd447"))
-	home_boss.position = Vector2(16 * K, 112 * K + 2 * 70 * K + 46 * K)
-	home_boss.custom_minimum_size = Vector2(2 * 220 * K + 10 * K, 48 * K)
+	home_boss.position = Vector2(LX + LW - 380, 82)
+	home_boss.custom_minimum_size = Vector2(380, 40)
 	home_boss.pressed.connect(func():
 		var nxt := mini(3, Save.mantis_stage() + 1)
 		_go({"mode": "throne", "stage": nxt}))
 	root.add_child(home_boss)
+	_place_home_right()
+	get_viewport().size_changed.connect(_place_home_right)
 	_build_settings()
 
 ## A game-mode card: coloured icon tile, name and a line about it.
+## A big tappable menu card: rounded gradient, bright edge, presses down a little.
+func _home_card(pos: Vector2, sz: Vector2, c1: Color, c2: Color, edge: Color) -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.position = pos
+	b.size = sz
+	b.custom_minimum_size = sz
+	for st in ["normal", "hover", "pressed", "focus"]:
+		b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+	var g := UIS.grad(c1.darkened(0.15), c2, 26.0, Color(edge.r, edge.g, edge.b, 0.55), 2.5, Color(1, 1, 1, 0.12))
+	g.set_anchors_preset(Control.PRESET_FULL_RECT)
+	b.add_child(g)
+	b.pivot_offset = sz * 0.5
+	b.button_down.connect(func():
+		b.scale = Vector2(0.97, 0.97))
+	b.button_up.connect(func():
+		create_tween().tween_property(b, "scale", Vector2.ONE, 0.12))
+	return b
+
+## Put the creature's arrows, hint and name plate in the middle of the space right of the cards.
+func _place_home_right() -> void:
+	if home_plate == null:
+		return
+	var W := get_viewport().get_visible_rect().size.x
+	var cx := (790.0 + W) * 0.5
+	home_cx = cx / W
+	home_plate.offset_left = cx - 280
+	home_plate.offset_right = cx + 280
+	home_arrows_list[0].offset_left = cx - 300
+	home_arrows_list[0].offset_right = cx - 228
+	home_arrows_list[1].offset_left = cx + 228
+	home_arrows_list[1].offset_right = cx + 300
+	home_hint.position = Vector2(cx - 120, 24)
+
 func _mode_card(icon: String, nm: String, desc: String, col: Color) -> Button:
 	var K := 1.6
 	var b := Button.new()
@@ -4512,17 +4620,40 @@ func _show_home() -> void:
 		sv.add_child(hl)
 		sv.add_child(UIS.bar(S.stats[i] * 10.0, Color("b8e04a"), 11.0))
 		home_stats.add_child(sv)
-	(mode_best.runner as Label).text = "Best %d" % Save.best("runner") if Save.best("runner") > 0 else ""
-	(mode_best.hunt as Label).text = "Best %d" % Save.best("hunt") if Save.best("hunt") > 0 else ""
-	(mode_best.battle as Label).text = "%d wins" % Save.stat("wins") if Save.stat("wins") > 0 else ""
-	(mode_best.world as Label).text = "⭐ %d stars" % Save.total_stars() if Save.total_stars() > 0 else ""
+	(mode_best.runner as Label).text = "Best  %d" % Save.best("runner") if Save.best("runner") > 0 else "Dodge, jump, grab bugs"
+	(mode_best.hunt as Label).text = "Best  %d" % Save.best("hunt") if Save.best("hunt") > 0 else "Catch every bug on the list"
+	(mode_best.battle as Label).text = "%d wins" % Save.stat("wins") if Save.stat("wins") > 0 else "Best of 3 rounds"
+	# the hero card shows the next world to beat and its boss
+	var nxt_w: Dictionary = Data.WORLDS[0]
+	for w in Data.WORLDS:
+		if not Save.world_beaten(w.key):
+			nxt_w = w
+			break
+	(mode_best.world as Label).text = "⭐ %d stars   ·   Next: %s" % [Save.total_stars(), nxt_w.name]
+	hero_boss.texture = _thumb(nxt_w.boss)
+	hero_boss.modulate = Color.WHITE if Save.world_beaten(nxt_w.key) else Color(0.02, 0.08, 0.04, 0.85)
+	# little red counters on the Lab buttons
+	var got := 0
+	for x in Data.ORDER:
+		got += 1 if Save.is_unlocked(x) else 0
+	_set_badge("creatures", "%d" % got, Color("2b6a3a"))
+	_set_badge("bag", str(Save.chests().size()) if Save.chests().size() > 0 else "", Color("ff5a4a"))
+	_set_badge("collect", "!" if Save.can_hatch() else ("%d/5" % Save.feathers().size()), Color("ff5a4a") if Save.can_hatch() else Color("8a6a10"))
 	home_best.text = ""
-	home_boss.visible = Save.all_worlds_beaten() or test_tools
+	home_boss.visible = Save.all_worlds_beaten()
 	if home_boss.visible:
 		var nxt := mini(3, Save.mantis_stage() + 1)
 		home_boss.text = "👑  MAIN BOSS:  %s  (stage %d of 3)" % [Data.MAIN_STAGES[nxt - 1].boss_name, nxt]
 	hud.visible = false
 	_show("home")
+
+func _set_badge(k: String, t: String, c: Color) -> void:
+	if not home_badges.has(k):
+		return
+	var b: PanelContainer = home_badges[k][0]
+	(home_badges[k][1] as Label).text = t
+	b.visible = t != ""
+	b.add_theme_stylebox_override("panel", UIS.box(c, Color(0, 0, 0, 0), 0, 20, 5))
 
 # ---- first launch: pick a starter
 func _build_starter() -> void:
