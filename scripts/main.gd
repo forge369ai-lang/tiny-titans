@@ -122,6 +122,7 @@ var lab_collect: VBoxContainer
 var lab_detail: Label
 var world_sub: Label
 var radar: Control
+var home_cards: Array = []
 var hero_boss: TextureRect
 var home_badges := {}
 var home_plate: PanelContainer
@@ -3824,8 +3825,17 @@ func _panel(nm: String, w: float, h: float) -> VBoxContainer:
 	return v
 
 func _show(nm: String) -> void:
+	var was_on: bool = panels.has(nm) and panels[nm].visible
 	for k in panels:
 		panels[k].visible = k == nm
+	# a quick fade and lift as each screen comes in
+	if nm != "" and panels.has(nm) and not was_on and nm != "cards":
+		var pn: Control = panels[nm]
+		pn.modulate.a = 0.0
+		var tw := create_tween()
+		tw.tween_property(pn, "modulate:a", 1.0, 0.18).set_ease(Tween.EASE_OUT)
+	if nm == "home":
+		_home_enter()
 	# the trophy hall replaces your creature while the Collection is open
 	var col := nm == "collect"
 	if hall:
@@ -4219,6 +4229,41 @@ func _build_home() -> void:
 	wash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	wash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(wash)
+	# cinematic edges and drifting golden motes
+	var vig := TextureRect.new()
+	var vg := Gradient.new()
+	vg.offsets = PackedFloat32Array([0.0, 0.6, 1.0])
+	vg.colors = PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0.08), Color(0.0, 0.03, 0.01, 0.5)])
+	var vt := GradientTexture2D.new()
+	vt.gradient = vg
+	vt.fill = GradientTexture2D.FILL_RADIAL
+	vt.fill_from = Vector2(0.55, 0.45)
+	vt.fill_to = Vector2(1.15, 0.45)
+	vig.texture = vt
+	vig.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	vig.stretch_mode = TextureRect.STRETCH_SCALE
+	vig.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(vig)
+	var motes := CPUParticles2D.new()
+	motes.amount = 26
+	motes.lifetime = 9.0
+	motes.preprocess = 9.0
+	motes.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	motes.emission_rect_extents = Vector2(1000, 20)
+	motes.position = Vector2(800, 760)
+	motes.direction = Vector2(0, -1)
+	motes.spread = 25.0
+	motes.gravity = Vector2.ZERO
+	motes.initial_velocity_min = 25.0
+	motes.initial_velocity_max = 60.0
+	motes.scale_amount_min = 2.0
+	motes.scale_amount_max = 4.5
+	var mg := Gradient.new()
+	mg.offsets = PackedFloat32Array([0.0, 0.2, 0.8, 1.0])
+	mg.colors = PackedColorArray([Color(1, 0.9, 0.5, 0), Color(1, 0.9, 0.5, 0.7), Color(1, 0.9, 0.5, 0.5), Color(1, 0.9, 0.5, 0)])
+	motes.color_ramp = mg
+	root.add_child(motes)
 	var K := 1.6
 	# logo
 	var logo := Control.new()
@@ -4249,12 +4294,16 @@ func _build_home() -> void:
 	t2.add_theme_constant_override("shadow_offset_y", 6)
 	t2.position = Vector2(0, 26)
 	logo.add_child(t2)
+	var lt := create_tween().set_loops()
+	lt.tween_property(logo, "rotation", deg_to_rad(-1.5), 1.8).set_trans(Tween.TRANS_SINE)
+	lt.tween_property(logo, "rotation", deg_to_rad(-3.5), 1.8).set_trans(Tween.TRANS_SINE)
 	var LX := 30.0
 	var LW := 730.0
 	mode_best = {}
 	# the hero: Open World, big
 	var hero := _home_card(Vector2(LX, 128), Vector2(LW, 222), Color("3f9a3a"), Color("0f3a22"), Color("8fe04a"))
 	root.add_child(hero)
+	home_cards = [hero]
 	var hv := UIS.vbox(2)
 	hv.position = Vector2(28, 20)
 	hv.size = Vector2(LW * 0.6, 190)
@@ -4292,6 +4341,31 @@ func _build_home() -> void:
 	pl.add_theme_constant_override("shadow_offset_y", 0)
 	play.add_child(pl)
 	hero.add_child(play)
+	play.pivot_offset = Vector2(105, 30)
+	var pt := create_tween().set_loops()
+	pt.tween_property(play, "scale", Vector2(1.06, 1.06), 0.7).set_trans(Tween.TRANS_SINE)
+	pt.tween_property(play, "scale", Vector2.ONE, 0.7).set_trans(Tween.TRANS_SINE)
+	# a band of light that sweeps across the big card now and then
+	var shine := TextureRect.new()
+	var sg := Gradient.new()
+	sg.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	sg.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0.16), Color(1, 1, 1, 0)])
+	var sgt := GradientTexture2D.new()
+	sgt.gradient = sg
+	sgt.width = 64
+	sgt.height = 4
+	shine.texture = sgt
+	shine.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shine.stretch_mode = TextureRect.STRETCH_SCALE
+	shine.size = Vector2(140, 300)
+	shine.rotation = deg_to_rad(18)
+	shine.position = Vector2(-200, -40)
+	shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero.clip_contents = true
+	hero.add_child(shine)
+	var sw := create_tween().set_loops()
+	sw.tween_interval(2.2)
+	sw.tween_property(shine, "position:x", LW + 60, 1.1).from(-200.0).set_trans(Tween.TRANS_SINE)
 	hero.pressed.connect(func():
 		Sfx.play("click", -6.0, 0.0)
 		_refresh_worlds()
@@ -4307,6 +4381,7 @@ func _build_home() -> void:
 		var T: Array = tiles[i]
 		var c := _home_card(Vector2(LX + i * (tw + 12), 366), Vector2(tw, 176), T[3], T[4], T[3])
 		root.add_child(c)
+		home_cards.append(c)
 		var cv := UIS.vbox(0)
 		cv.position = Vector2(20, 14)
 		cv.size = Vector2(tw - 40, 150)
@@ -4332,6 +4407,7 @@ func _build_home() -> void:
 		var U: Array = util[i]
 		var c := _home_card(Vector2(LX + i * (tw + 12), 556), Vector2(tw, 74), Color("1c3426"), Color("0e1d14"), Color(1, 1, 1, 0.14))
 		root.add_child(c)
+		home_cards.append(c)
 		var h := UIS.hbox(8)
 		h.position = Vector2(16, 0)
 		h.size = Vector2(tw - 26, 74)
@@ -4647,6 +4723,22 @@ func _show_home() -> void:
 	hud.visible = false
 	_show("home")
 
+## The start screen arrives: cards rise in one after another, the logo and PLAY button come alive.
+func _home_enter() -> void:
+	var i := 0
+	for c in home_cards:
+		var b: Control = c
+		if not b.has_meta("y0"):
+			b.set_meta("y0", b.position.y)
+		var y0: float = b.get_meta("y0")
+		b.position.y = y0 + 34
+		b.modulate.a = 0.0
+		var tw := create_tween()
+		tw.tween_interval(0.04 * i)
+		tw.tween_property(b, "position:y", y0, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(b, "modulate:a", 1.0, 0.22)
+		i += 1
+
 func _set_badge(k: String, t: String, c: Color) -> void:
 	if not home_badges.has(k):
 		return
@@ -4863,6 +4955,7 @@ func _refresh_worlds() -> void:
 		var n := UIS.label("👑  Beat every world's boss to face the Main Boss.", 16, UIS.MUTED)
 		n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		world_list.add_child(n)
+	_touch_scroll(world_list)
 
 ## Load the chosen world fresh (each world has its own look and plants).
 func _go(pend: Dictionary) -> void:
@@ -4964,6 +5057,7 @@ func _build_lab() -> void:
 		lab_sub_btns[t[0]] = b
 	lab_design = UIS.vbox(8)
 	erc.add_child(lab_design)
+	_touch_scroll(erc)
 	# power stats under the creature
 	lab_stats_card = UIS.panel(UIS.PANEL, 16, 12)
 	lab_stats_card.anchor_left = 0.5
@@ -5061,6 +5155,30 @@ func _build_lab() -> void:
 	lab_collect = UIS.vbox(4)
 	sc_col.add_child(lab_collect)
 
+## Let a finger drag scroll a list even when it starts on a button, and don't count that drag as a tap.
+func _touch_scroll(root: Node) -> void:
+	for b in root.find_children("*", "BaseButton", true, false):
+		var btn := b as BaseButton
+		if btn.has_meta("ts"):
+			continue
+		btn.set_meta("ts", true)
+		btn.mouse_filter = Control.MOUSE_FILTER_PASS
+		if btn.has_theme_stylebox_override("normal"):
+			btn.add_theme_stylebox_override("disabled", btn.get_theme_stylebox("normal"))
+		btn.add_theme_color_override("font_disabled_color", btn.get_theme_color("font_color"))
+		btn.gui_input.connect(func(ev):
+			if ev is InputEventScreenTouch or (ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT):
+				if ev.pressed:
+					btn.set_meta("p0", ev.position)
+				else:
+					if btn.disabled and btn.get_meta("drag", false):
+						btn.set_meta("drag", false)
+						btn.set_deferred("disabled", false)
+			elif (ev is InputEventScreenDrag or (ev is InputEventMouseMotion and ev.button_mask & MOUSE_BUTTON_MASK_LEFT)) and btn.has_meta("p0"):
+				if (ev.position - btn.get_meta("p0")).length() > 14.0 and not btn.disabled:
+					btn.set_meta("drag", true)
+					btn.disabled = true)
+
 ## Make a full-screen layer lay itself out smaller and draw K times bigger (bigger text and buttons on phones).
 func _zoom_layer(c: Control, k: float) -> void:
 	c.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -5118,7 +5236,8 @@ func _open_lab_tab(t: String) -> void:
 	for k in lab_tab_btns:
 		var on: bool = k == t
 		var b: Button = lab_tab_btns[k]
-		b.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 14))
+		b.add_theme_stylebox_override("normal", UIS.lip(UIS.LIME if on else Color(0.13, 0.24, 0.17, 0.96), UIS.LIME.darkened(0.45) if on else Color(0.03, 0.07, 0.05, 0.95), Color(0, 0, 0, 0), 16, 5))
+		b.add_theme_stylebox_override("hover", b.get_theme_stylebox("normal"))
 		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 			b.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
 
@@ -5309,6 +5428,7 @@ func _lab_info() -> void:
 	if S.has("skins"):
 		lab_info_a.add_child(UIS.heading("Skins", UIS.MUTED, 13))
 		lab_info_a.add_child(_skin_row(sp))
+	_touch_scroll(lab_info_a)
 	var row := UIS.hbox(8)
 	var go := UIS.button("🎨  Edit", "dark", 16)
 	go.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -5382,7 +5502,8 @@ func _refresh_edit() -> void:
 	for k in lab_sub_btns:
 		var on: bool = k == lab_sub
 		var b: Button = lab_sub_btns[k]
-		b.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 12))
+		b.add_theme_stylebox_override("normal", UIS.lip(UIS.LIME if on else Color(0.13, 0.24, 0.17, 0.96), UIS.LIME.darkened(0.45) if on else Color(0.03, 0.07, 0.05, 0.95), Color(0, 0, 0, 0), 16, 5))
+		b.add_theme_stylebox_override("hover", b.get_theme_stylebox("normal"))
 		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 			b.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
 	for c in lab_design.get_children():
@@ -5557,6 +5678,7 @@ func _refresh_edit() -> void:
 		sv.add_child(UIS.bar(S.stats[i] * 10.0, UIS.LIME.lerp(UIS.GOLD, 0.4), 6.0))
 		sh.add_child(sv)
 	lab_stats_box.add_child(sh)
+	_touch_scroll(lab_design)
 
 ## Rebuild the creature with its new look and keep it on the podium.
 func _restyle() -> void:
@@ -5897,7 +6019,7 @@ func _build_bag() -> void:
 	rc.add_child(art_grid)
 	# middle: the chosen artifact, big
 	var mid := PanelContainer.new()
-	mid.add_theme_stylebox_override("panel", UIS.box(Color(14 / 255.0, 29 / 255.0, 20 / 255.0, 0.94), Color("2b4a36"), 1, 22, 14))
+	mid.add_theme_stylebox_override("panel", UIS.glass(Color(14 / 255.0, 29 / 255.0, 20 / 255.0, 0.94), 24, 14))
 	mid.anchor_left = 0.0
 	mid.anchor_right = 1.0
 	mid.anchor_top = 0.0
@@ -6042,7 +6164,8 @@ func _refresh_bag() -> void:
 	for f in art_filter_btns:
 		var on: bool = f == art_filter
 		var fb: Button = art_filter_btns[f]
-		fb.add_theme_stylebox_override("normal", UIS.box(UIS.LIME if on else Color(0.08, 0.16, 0.11, 0.92), Color(1, 1, 1, 0.14), 1, 12))
+		fb.add_theme_stylebox_override("normal", UIS.lip(UIS.LIME if on else Color(0.13, 0.24, 0.17, 0.96), UIS.LIME.darkened(0.45) if on else Color(0.03, 0.07, 0.05, 0.95), Color(0, 0, 0, 0), 16, 5))
+		fb.add_theme_stylebox_override("hover", fb.get_theme_stylebox("normal"))
 		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 			fb.add_theme_color_override(st, UIS.DARK_TEXT if on else UIS.TEXT)
 	# grid: yours first, then the rest
@@ -6060,9 +6183,12 @@ func _refresh_bag() -> void:
 		(mine if Save.owns(k) else rest).append(k)
 	for k in mine + rest:
 		art_grid.add_child(_art_tile(k))
+	_touch_scroll(art_grid)
+	_touch_scroll(art_chests_box)
 	if art_sel == "" and not mine.is_empty():
 		art_sel = mine[0]
 	_art_detail()
+	_touch_scroll(art_detail)
 
 func _art_detail() -> void:
 	for c in art_detail.get_children():
@@ -6398,9 +6524,10 @@ func _build_end() -> void:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(dim)
 	var card := PanelContainer.new()
-	var sb := UIS.box(Color("13261b"), Color("2b4a36"), 2, 34, 26)
-	sb.shadow_color = Color(0, 0, 0, 0.5)
-	sb.shadow_size = 24
+	var sb := UIS.glass(Color("13261b"), 34, 26)
+	sb.border_color = Color(1, 0.83, 0.28, 0.35)
+	sb.set_border_width_all(2)
+	sb.shadow_size = 30
 	card.add_theme_stylebox_override("panel", sb)
 	card.set_anchors_preset(Control.PRESET_CENTER)
 	card.grow_horizontal = Control.GROW_DIRECTION_BOTH

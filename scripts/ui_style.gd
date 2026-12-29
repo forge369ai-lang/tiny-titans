@@ -87,6 +87,26 @@ static func heading(t: String, col := ORANGE, size := 15) -> Label:
 	return l
 
 ## kind: primary (lime), dark (glass), gold, or a colour of your own.
+## A chunky game button: a coloured face sitting on a darker lip, which sinks when pressed.
+static func lip(face: Color, lipc: Color, edge: Color, radius := 16, lip_h := 5, pressed := false) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = face
+	sb.border_color = lipc
+	sb.set_border_width_all(0)
+	sb.border_width_bottom = 1 if pressed else lip_h
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 8 + (lip_h - 1 if pressed else 0)
+	sb.content_margin_bottom = 8
+	sb.anti_aliasing = true
+	sb.expand_margin_top = 0
+	# a thin highlight round the top edge
+	sb.shadow_color = Color(0, 0, 0, 0.28)
+	sb.shadow_size = 0 if pressed else 6
+	sb.shadow_offset = Vector2(0, 3)
+	return sb
+
 static func button(t: String, kind = "dark", size := 17) -> Button:
 	var b := Button.new()
 	b.text = t
@@ -98,24 +118,22 @@ static func button(t: String, kind = "dark", size := 17) -> Button:
 	if kind is Color:
 		bg = kind
 		fg = DARK_TEXT
-		edge = kind.lightened(0.3)
 	elif kind == "primary":
 		bg = LIME
 		fg = DARK_TEXT
-		edge = LIME.lightened(0.3)
 	elif kind == "gold":
 		bg = GOLD
 		fg = DARK_TEXT
-		edge = GOLD.lightened(0.3)
 	else:
-		bg = Color(0.08, 0.16, 0.11, 0.92)
+		bg = Color(0.13, 0.24, 0.17, 0.96)
+	var lipc := bg.darkened(0.45) if fg == DARK_TEXT else Color(0.03, 0.07, 0.05, 0.95)
 	for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(st, fg)
 	b.add_theme_color_override("font_disabled_color", Color(fg.r, fg.g, fg.b, 0.45))
-	b.add_theme_stylebox_override("normal", box(bg, edge, 1, 14))
-	b.add_theme_stylebox_override("hover", box(bg.lightened(0.08), edge, 1, 14))
-	b.add_theme_stylebox_override("pressed", box(bg.darkened(0.12), edge, 1, 14))
-	b.add_theme_stylebox_override("disabled", box(bg.darkened(0.35), Color(1, 1, 1, 0.06), 1, 14))
+	b.add_theme_stylebox_override("normal", lip(bg, lipc, edge, 16, 5))
+	b.add_theme_stylebox_override("hover", lip(bg.lightened(0.06), lipc, edge, 16, 5))
+	b.add_theme_stylebox_override("pressed", lip(bg.darkened(0.06), lipc, edge, 16, 5, true))
+	b.add_theme_stylebox_override("disabled", lip(bg.darkened(0.35), lipc.darkened(0.2), edge, 16, 5))
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	return b
 
@@ -141,8 +159,16 @@ static func bar(value: float, col := LIME, h := 8.0) -> ProgressBar:
 
 static func panel(bg := PANEL, radius := 18, pad := 14) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", box(bg, EDGE, 1, radius, pad))
+	p.add_theme_stylebox_override("panel", glass(bg, radius, pad))
 	return p
+
+## Premium glass: deep green, a fine light rim, and a soft shadow under it.
+static func glass(bg := PANEL, radius := 22, pad := 14) -> StyleBoxFlat:
+	var sb := box(Color(bg.r * 0.9, bg.g * 0.95, bg.b * 0.92, maxf(bg.a, 0.9)), Color(0.75, 1.0, 0.75, 0.13), 1, radius, pad)
+	sb.shadow_color = Color(0, 0, 0, 0.38)
+	sb.shadow_size = 18
+	sb.shadow_offset = Vector2(0, 8)
+	return sb
 
 static func vbox(sep := 8) -> VBoxContainer:
 	var v := VBoxContainer.new()
